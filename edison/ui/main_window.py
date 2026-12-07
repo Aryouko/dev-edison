@@ -4,7 +4,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QAction, QIcon, QKeySequence
-from PySide6.QtWidgets import (QFileDialog, QGridLayout, QHBoxLayout, QLabel, QMainWindow, QMenu, QMenuBar, QMessageBox,
+from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMenu, QMenuBar, QMessageBox,
                                QStackedWidget, QToolButton, QWidget)
 
 from edison.config import APP_NAME, ASSETS_DIR, PROJECT_EXTENSION, projects_dir
@@ -21,40 +21,36 @@ PROJECT_FILTER = f"Projets Edison (*{PROJECT_EXTENSION})"
 
 
 class HeaderBar(QWidget):
-    """Top bar: logo and project name, "Fichier" menu, save status."""
+    """Top bar: logo + title (back to the home page), project name, "Fichier" menu, save status."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("HeaderBar")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        self.logo = QToolButton()
-        self.logo.setIcon(QIcon(str(ASSETS_DIR / "logo.png")))
-        self.logo.setIconSize(QSize(30, 30))
-        self.logo.setToolTip("Retour à l'accueil")
-        self.logo.setCursor(Qt.CursorShape.PointingHandCursor)
-        title = QLabel("EDISON")
-        title.setObjectName("AppTitle")
+        # Logo and title in ONE button: clicking either goes back to the home page.
+        self.home_button = QToolButton()
+        self.home_button.setObjectName("HomeButton")
+        self.home_button.setText("EDISON")
+        self.home_button.setIcon(QIcon(str(ASSETS_DIR / "logo.png")))
+        self.home_button.setIconSize(QSize(30, 30))
+        self.home_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.home_button.setToolTip("Retour à l'accueil")
+        self.home_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.project_label = QLabel()
         self.project_label.setObjectName("ProjectLabel")
         self.menu_bar = QMenuBar()
         self.menu_bar.setNativeMenuBar(False)
         self.status_label = QLabel()
         self.status_label.setObjectName("Muted")
-        left = QHBoxLayout()
-        left.setSpacing(8)
-        left.addWidget(self.logo)
-        left.addWidget(title)
-        left.addWidget(self.project_label)
-        left.addStretch()
-        # Three columns: the two side columns share the free space equally,
-        # so the menu stays in the middle of the bar (as on the mock-up).
-        layout = QGridLayout(self)
+        layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 6, 18, 6)
-        layout.addLayout(left, 0, 0)
-        layout.addWidget(self.menu_bar, 0, 1, Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(self.status_label, 0, 2, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        layout.setColumnStretch(0, 1)
-        layout.setColumnStretch(2, 1)
+        layout.setSpacing(8)
+        layout.addWidget(self.home_button)
+        layout.addWidget(self.project_label)
+        layout.addSpacing(16)
+        layout.addWidget(self.menu_bar, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addStretch()
+        layout.addWidget(self.status_label)
 
 
 class MainWindow(QMainWindow):
@@ -69,7 +65,7 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(1100, 700)
 
         self.header = HeaderBar()
-        self.header.logo.clicked.connect(self.show_home)
+        self.header.home_button.clicked.connect(self.show_home)
         self.setMenuWidget(self.header)
         self._create_file_menu()
 
@@ -133,7 +129,10 @@ class MainWindow(QMainWindow):
         in_editor = page is self.editor
         for action in (self.rename_action, self.save_action, self.save_as_action, self.delete_action):
             action.setEnabled(in_editor)
-        if not in_editor:
+        if in_editor:
+            # Keyboard focus in the editor: the Space key plays at once, without clicking anywhere first.
+            self.editor.timeline_panel.timeline.setFocus()
+        else:
             self.home.refresh()
         self._update_header()
 
@@ -145,13 +144,13 @@ class MainWindow(QMainWindow):
 
     def _update_header(self) -> None:
         project = self.controller.project
-        if project is None or self.stack.currentWidget() is not self.editor:
-            self.header.project_label.setText("")
+        in_project = project is not None and self.stack.currentWidget() is self.editor
+        self.header.project_label.setVisible(in_project)  # hidden on the home page: "Fichier" follows the title
+        if not in_project:
             self.header.status_label.setText("")
             self.setWindowTitle(APP_NAME)
             return
-        file_name = self.controller.path.name if self.controller.path else ""
-        self.header.project_label.setText(f"/  {project.name}   ·   {file_name}")
+        self.header.project_label.setText(f"/  {project.name}")
         if self.controller.is_dirty:
             self.header.status_label.setText("Modifications non enregistrées")
         elif self.controller.last_saved:
