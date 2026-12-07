@@ -4,9 +4,10 @@ from pathlib import Path
 
 import av
 import numpy as np
+from PIL import Image, UnidentifiedImageError
 
-from edison.config import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
-from edison.model.project import AUDIO, VIDEO, Media, new_id
+from edison.config import AUDIO_EXTENSIONS, DEFAULT_IMAGE_DURATION, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
+from edison.model.project import AUDIO, IMAGE, VIDEO, Media, new_id
 
 
 class UnsupportedMediaError(Exception):
@@ -17,12 +18,13 @@ def accepted_formats_text() -> str:
     """Return the accepted formats, for the error message required by the CDC."""
     video = ", ".join(ext[1:] for ext in VIDEO_EXTENSIONS)
     audio = ", ".join(ext[1:] for ext in AUDIO_EXTENSIONS)
-    return f"Vidéo : {video}\nAudio : {audio}"
+    image = ", ".join(ext[1:] for ext in IMAGE_EXTENSIONS)
+    return f"Vidéo : {video}\nAudio : {audio}\nImage : {image}"
 
 
 def is_supported(path: str) -> bool:
     """Return True if the extension of ``path`` is accepted."""
-    return Path(path).suffix.lower() in VIDEO_EXTENSIONS + AUDIO_EXTENSIONS
+    return Path(path).suffix.lower() in VIDEO_EXTENSIONS + AUDIO_EXTENSIONS + IMAGE_EXTENSIONS
 
 
 def _duration(container, stream) -> float:
@@ -34,8 +36,19 @@ def _duration(container, stream) -> float:
     return 0.0
 
 
+def _probe_image(file_path: Path) -> Media:
+    """Read the size of an image with Pillow (``cv2.imread`` cannot open a path with accents on Windows)."""
+    try:
+        with Image.open(file_path) as image:
+            width, height = image.size
+    except (UnidentifiedImageError, OSError) as error:
+        raise UnsupportedMediaError("Image illisible ou corrompue.") from error
+    return Media(id=new_id(), path=str(file_path), kind=IMAGE, duration=DEFAULT_IMAGE_DURATION,
+                 width=width, height=height)
+
+
 def probe_media(path: str) -> Media:
-    """Open a file with FFmpeg and read its properties.
+    """Open a file with FFmpeg (or Pillow for an image) and read its properties.
 
     Parameters
     ----------
@@ -46,6 +59,7 @@ def probe_media(path: str) -> Media:
     -------
     Media
         New library entry (``id=new_id()``, absolute ``path``, kind, duration, fps...).
+        An image lasts ``DEFAULT_IMAGE_DURATION`` seconds.
 
     Raises
     ------
@@ -57,6 +71,8 @@ def probe_media(path: str) -> Media:
 
     file_path = Path(path).resolve()
     extension = file_path.suffix.lower()
+    if extension in IMAGE_EXTENSIONS:
+        return _probe_image(file_path)
     try:
         with av.open(str(file_path)) as container:
             video = container.streams.video[0] if container.streams.video else None
@@ -90,17 +106,24 @@ def probe_media(path: str) -> Media:
 
 
 def video_thumbnail(media: Media, max_width: int = 320) -> np.ndarray | None:
-    """Return a small RGB picture of the video, drawn on its tile in the "Import" tab.
+    """Return a small RGB picture of the video or image, drawn on its tile in the "Import" tab.
 
-    The frame is taken at 10 % of the duration (1 s at most). Returns None for an audio
-    media or if nothing can be decoded (a missing thumbnail must not prevent the import).
+    For a video, the frame is taken at 10 % of the duration (1 s at most). Returns None for an
+    audio media or if nothing can be decoded (a missing thumbnail must not prevent the import).
     """
-    if media.kind != VIDEO or not media.width or not media.height:
+    if media.kind not in (VIDEO, IMAGE) or not media.width or not media.height:
         return None
-    from edison.media.video_decoder import VideoDecoder
-
     width = min(max_width, media.width)
     height = max(1, round(width * media.height / media.width))
+    if media.kind == IMAGE:
+        try:
+            with Image.open(media.path) as image:
+                return np.asarray(image.convert("RGB").resize((width, height)))
+        except (UnidentifiedImageError, OSError):
+            return None
+
+    from edison.media.video_decoder import VideoDecoder
+
     try:
         decoder = VideoDecoder(media.path)
     except (av.error.FFmpegError, OSError, IndexError):

@@ -52,7 +52,9 @@ def add_media(project: Project, media: Media, start: float, track_id: str | None
           of that kind (create one if none is free);
         - refuse an occupied place with :class:`EditError` (use :func:`overlaps`);
         - a video WITH sound also creates an audio clip on an audio track; both clips get the
-          same ``link_id`` (CDC "Une vidéo importée crée un clip vidéo et un clip audio liés").
+          same ``link_id`` (CDC "Une vidéo importée crée un clip vidéo et un clip audio liés");
+        - an image (``media.kind == IMAGE``) goes on a VIDEO track, lasts ``media.duration``
+          and has no sound.
 
     Returns
     -------
@@ -76,6 +78,7 @@ def trim_clip(project: Project, clip_id: str, edge: str, delta: float) -> None:
 
     TODO(S3): moving the start also moves ``in_point``; limits: the neighbouring clips,
     the length of the source media and ``MIN_CLIP_DURATION``. Trim the linked clips too.
+    An image has no length: only the neighbours and ``MIN_CLIP_DURATION`` limit it.
     """
     raise NotImplementedError("TODO(S3): trim_clip")
 

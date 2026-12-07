@@ -2,9 +2,10 @@
 
 import pytest
 
+from edison.config import DEFAULT_IMAGE_DURATION
 from edison.controller.project_controller import ProjectController
 from edison.media.probe import UnsupportedMediaError, probe_media, video_thumbnail
-from tests.conftest import SAMPLE_AUDIO, SAMPLE_VIDEO
+from tests.conftest import SAMPLE_AUDIO, SAMPLE_IMAGE, SAMPLE_VIDEO
 
 
 def test_probe_reads_the_video_properties():
@@ -21,9 +22,24 @@ def test_probe_reads_an_audio_file():
     assert media.duration == pytest.approx(1.0, abs=0.05)
 
 
+def test_probe_reads_an_image():
+    media = probe_media(str(SAMPLE_IMAGE))
+    assert media.kind == "image"
+    assert (media.width, media.height) == (320, 180)
+    assert media.duration == DEFAULT_IMAGE_DURATION
+    assert not media.has_audio
+
+
 def test_unreadable_file_is_refused(tmp_path):
     fake = tmp_path / "broken.mp4"
     fake.write_text("not a video")
+    with pytest.raises(UnsupportedMediaError):
+        probe_media(str(fake))
+
+
+def test_unreadable_image_is_refused(tmp_path):
+    fake = tmp_path / "broken.png"
+    fake.write_text("not an image")
     with pytest.raises(UnsupportedMediaError):
         probe_media(str(fake))
 
@@ -37,6 +53,12 @@ def test_wrong_extension_is_refused(tmp_path):
 
 def test_video_thumbnail_is_a_small_rgb_picture():
     picture = video_thumbnail(probe_media(str(SAMPLE_VIDEO)), max_width=160)
+    assert picture is not None
+    assert picture.shape == (90, 160, 3)
+
+
+def test_image_thumbnail_is_a_small_rgb_picture():
+    picture = video_thumbnail(probe_media(str(SAMPLE_IMAGE)), max_width=160)
     assert picture is not None
     assert picture.shape == (90, 160, 3)
 

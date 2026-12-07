@@ -14,6 +14,8 @@ PROJECT_FORMAT_VERSION = 1
 # Formats accepted by the import (CDC "Onglet Import"): shown in the error message.
 VIDEO_EXTENSIONS = (".mp4", ".mkv", ".mov", ".avi", ".webm")
 AUDIO_EXTENSIONS = (".mp3", ".wav", ".ogg", ".flac", ".m4a")
+IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".bmp", ".webp")
+DEFAULT_IMAGE_DURATION = 5.0  # seconds; an image placed on the timeline can then be trimmed freely
 
 # Every audio source will be decoded to this format so that clips can be mixed directly.
 SAMPLE_RATE = 48_000

@@ -63,6 +63,7 @@ def render_frame(project: Project, time: float, width: int, height: int, sources
     TODO(S4) "Fonction render_frame":
         1. the top-most video track having a clip at ``time`` gives the picture:
            ``sources.decoder(media).frame_at(clip.in_point + time - clip.start, w, h)``;
+           (an image clip: the picture of the file, loaded once and kept, no VideoDecoder);
         2. fit it in the output with black bars (``fit_size``) if the aspect ratios differ;
     TODO(S5):
         3. apply the effects of that clip (``get_effect(e.type).apply(...)``);

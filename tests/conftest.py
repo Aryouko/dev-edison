@@ -12,6 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")  # no window opens during 
 ASSETS = Path(__file__).parent / "assets"
 SAMPLE_VIDEO = ASSETS / "sample.mp4"  # 2 s, 320 x 180, 25 fps, 440 Hz sound
 SAMPLE_AUDIO = ASSETS / "tone.wav"  # 1 s, 660 Hz
+SAMPLE_IMAGE = ASSETS / "image.png"  # 320 x 180
 
 
 @pytest.fixture(autouse=True)

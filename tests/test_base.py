@@ -4,6 +4,7 @@ import pytest
 
 from edison.effects import VIDEO, effects_of, get_effect
 from edison.effects.base import Param
+from edison.media.probe import accepted_formats_text, is_supported
 from edison.model import editing
 from edison.model.project import AUDIO, EFFECT, Clip
 from edison.utils import fit_size, format_time
@@ -29,6 +30,12 @@ def test_helpers():
     assert format_time(83.5) == "01:23.50"
     assert format_time(3700, precise=False) == "1:01:40"
     assert fit_size(1920, 1080, 960, 720) == (960, 540)
+
+
+def test_images_are_accepted():
+    assert is_supported("photo.JPG") and is_supported("logo.png")
+    assert not is_supported("notes.txt")
+    assert "Image : png" in accepted_formats_text()
 
 
 def test_effect_registry():

@@ -33,14 +33,14 @@ dev-edison/
 │   │   ├── project.py     Project → Track → Clip → EffectInstance, sauvegarde .edison
 │   │   └── editing.py     Opérations de la trame : couper, fusionner, déplacer...
 │   ├── media/             LECTURE DES FICHIERS (sans Qt)
-│   │   ├── probe.py       Analyse d'un fichier à l'import (PyAV)
+│   │   ├── probe.py       Analyse d'un fichier à l'import : vidéo, audio ou image
 │   │   ├── video_decoder.py  Image d'une vidéo à un instant donné
 │   │   ├── audio.py       Décodage du son
 │   │   └── ffmpeg.py      Chemin de l'exécutable FFmpeg
 │   ├── effects/           EFFETS EN PLUGINS (sans Qt)
-│   │   ├── base.py        Classe Effect, paramètres Param, registre (prêt)
+│   │   ├── base.py        Classe Effect, paramètres Param, registre, liens FFmpeg / pedalboard (prêt)
 │   │   ├── video.py       Effets vidéo (exemple complet : Couleurs négatives)
-│   │   └── audio.py       Effets audio
+│   │   └── audio.py       Effets audio (exemple complet : Réverbération)
 │   ├── render/            RENDU (sans Qt)
 │   │   ├── renderer.py    render_frame / mix_audio : utilisés par l'aperçu ET l'export
 │   │   └── exporter.py    Export (formats, qualités, estimation de taille prêts)
@@ -102,22 +102,30 @@ Dans chaque fichier de test `test_sX_...py`, les tests sont déjà écrits : ret
 
 ### Ajouter un effet (S5)
 
-Une classe décorée par `@register` dans `edison/effects/video.py` (ou `audio.py`) : la pop-up
-génère les réglages à partir des `Param`, et les tests de `test_s5_effects.py` la vérifient
-automatiquement. Exemple :
+Les effets ne sont pas à coder à la main quand une bibliothèque les fournit :
+
+- **vidéo** : les 470 filtres de FFmpeg, déjà inclus dans PyAV (liste : `sorted(av.filter.filters_available)`,
+  documentation : https://ffmpeg.org/ffmpeg-filters.html) ;
+- **audio** : [pedalboard](https://spotify.github.io/pedalboard/) de Spotify (Reverb, Delay, PitchShift...).
+
+Un effet est une classe décorée par `@register` dans `edison/effects/video.py` (ou `audio.py`). La pop-up
+génère les réglages à partir des `Param`, et `tests/test_s5_effects.py` teste chaque effet automatiquement.
 
 ```python
 @register
-class Blur(VideoEffect):
-    type_id = "blur"                # enregistré dans les projets : ne plus le changer
+class Blur(FFmpegEffect):               # effet fourni par FFmpeg : seulement les options à donner
+    type_id = "blur"                    # enregistré dans les projets : ne plus le changer
     label = "Flou"
     description = "Adoucit l'image."
     params = (Param("strength", "Intensité", 40, 0, 100, suffix=" %"),)
 
-    def apply(self, frame, t, values, duration):
-        sigma = values["strength"] / 100 * frame.shape[1] * 0.02   # relatif à la largeur
-        return frame if sigma < 0.3 else cv2.GaussianBlur(frame, (0, 0), sigma)
+    def filters(self, values):
+        return [("gblur", f"sigma={values['strength'] / 5}")]
 ```
+
+Les effets du cahier des charges sans équivalent dans une bibliothèque (paillettes, étoile filante,
+boing boing, trou noir) héritent de `VideoEffect` et sont calculés avec OpenCV dans `apply`.
+Les commentaires `TODO(S5)` de `video.py` et `audio.py` indiquent quoi utiliser pour chaque effet.
 
 ## Conventions (cahier des charges)
 

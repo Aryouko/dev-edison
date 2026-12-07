@@ -5,7 +5,7 @@ tile at the beginning or at the end, file dialog, files dropped from the explore
 error message listing the accepted formats.
 
 To do: the import itself (``ProjectController.import_files``, S2), the thumbnails
-(S2), the waveform of the audio tiles (S4), the drag to the timeline (S3).
+of the videos and images (S2), the waveform of the audio tiles (S4), the drag to the timeline (S3).
 """
 
 import os
@@ -15,9 +15,9 @@ from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QPainter, QPen, 
 from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox,
                                QPushButton, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
 
-from edison.config import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
+from edison.config import AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
 from edison.media.probe import accepted_formats_text
-from edison.model.project import AUDIO, VIDEO
+from edison.model.project import AUDIO, IMAGE, VIDEO
 from edison.ui import icons, theme
 from edison.ui.painting import draw_cover, draw_pixmap, rounded, to_qimage
 from edison.ui.widgets import ComboBox
@@ -32,7 +32,8 @@ SORT_OPTIONS = {  # key: (short text of the button, text of the menu)
     "az": ("A-Z", "A-Z"),
     "za": ("Z-A", "Z-A"),
 }
-FILTER_OPTIONS = {"all": "Tout", VIDEO: "Vidéo", AUDIO: "Audio"}
+FILTER_OPTIONS = {"all": "Tout", VIDEO: "Vidéo", AUDIO: "Audio", IMAGE: "Image"}
+BADGE_ICONS = {VIDEO: "play", AUDIO: "audio", IMAGE: "image"}  # small icon in the corner of a tile
 
 TILE_SIZE = QSize(150, 132)
 THUMB_HEIGHT = 84
@@ -85,7 +86,7 @@ class _MediaDelegate(QStyledItemDelegate):
         path = rounded(thumb, 8)
         painter.fillPath(path, QColor(theme.SURFACE_ALT))
         preview = self._controller.previews.get(media.id)
-        if media.kind == VIDEO and preview is not None:
+        if media.kind in (VIDEO, IMAGE) and preview is not None:
             painter.save()
             painter.setClipPath(path)
             draw_cover(painter, thumb, self._video_pixmap(media.id, preview))
@@ -95,8 +96,7 @@ class _MediaDelegate(QStyledItemDelegate):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(theme.PRIMARY))
         painter.drawEllipse(badge)
-        draw_pixmap(painter, badge.adjusted(5, 5, -5, -5),
-                    icons.pixmap("play" if media.kind == VIDEO else "audio", theme.TEXT, 12))
+        draw_pixmap(painter, badge.adjusted(5, 5, -5, -5), icons.pixmap(BADGE_ICONS[media.kind], theme.TEXT, 12))
         if selected or hovered:
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(QColor(theme.ACCENT if selected else theme.PRIMARY_LIGHT), 2))
@@ -271,7 +271,7 @@ class ImportPanel(QWidget):
         self._list.clear()
         add_item = QListWidgetItem()
         add_item.setData(Qt.ItemDataRole.UserRole, ADD_ITEM)
-        add_item.setToolTip("Importer des vidéos ou des audios")
+        add_item.setToolTip("Importer des vidéos, des audios ou des images")
         add_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
         # CDC: the "+" tile is first in "Imports les plus récents en premier" mode, last otherwise.
         if self._sort == "recent":
@@ -290,11 +290,14 @@ class ImportPanel(QWidget):
     # ------------------------------------------------------------ interactions
     def open_file_dialog(self) -> None:
         """Choose files to import ("+" tile)."""
-        patterns = " ".join(f"*{ext}" for ext in VIDEO_EXTENSIONS + AUDIO_EXTENSIONS)
+        def patterns(extensions):
+            return " ".join(f"*{ext}" for ext in extensions)
+
         filters = ";;".join([
-            f"Médias ({patterns})",
-            f"Vidéos ({' '.join('*' + e for e in VIDEO_EXTENSIONS)})",
-            f"Audios ({' '.join('*' + e for e in AUDIO_EXTENSIONS)})",
+            f"Médias ({patterns(VIDEO_EXTENSIONS + AUDIO_EXTENSIONS + IMAGE_EXTENSIONS)})",
+            f"Vidéos ({patterns(VIDEO_EXTENSIONS)})",
+            f"Audios ({patterns(AUDIO_EXTENSIONS)})",
+            f"Images ({patterns(IMAGE_EXTENSIONS)})",
             "Tous les fichiers (*)",  # lets the user pick a refused file: the error message lists the formats
         ])
         paths, _ = QFileDialog.getOpenFileNames(self, "Importer des médias", self._last_folder, filters)
