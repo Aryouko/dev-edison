@@ -4,8 +4,10 @@ PySide6==6.11.1
 av==19.0.0
 imageio-ffmpeg==0.6.0
 numpy==2.4.0
-# Video effects
+# Images and effects (video: OpenCV + FFmpeg filters of PyAV; audio: pedalboard)
+pillow==11.3.0
 opencv-python-headless==5.0.0.93
+pedalboard==0.9.26
 # Audio playback
 sounddevice==0.5.6
 # Tests

@@ -1,33 +1,41 @@
-"""Video effects (OpenCV + NumPy), CDC "Pop-up effets" > "Vidéo".
+"""Video effects, CDC "Pop-up effets" > "Vidéo".
 
-``Negative`` below is a complete example to copy. The other effects of the CDC are
-listed at the end of the file, with implementation hints.
+Two kinds of effects:
+* ``FFmpegEffect``: the effect is an FFmpeg filter, only its options are given (``Negative`` below).
+* ``VideoEffect``: the computation is written with OpenCV / NumPy, for the effects no filter provides.
 
-Performance: the preview calls the effects for every frame (~30 per second).
-Keep the pictures in uint8 and prefer OpenCV functions (``cv2.GaussianBlur``,
-``cv2.addWeighted``, ``cv2.LUT``, ``cv2.warpAffine``...) to float NumPy computations.
+Performance: the preview calls the effects for every frame (~30 per second): keep the
+pictures in uint8 and prefer OpenCV functions to float NumPy computations.
 """
 
-from edison.effects.base import VideoEffect, register
+from edison.effects.base import FFmpegEffect, register
 
 
 @register
-class Negative(VideoEffect):
-    """Example of a complete effect: no parameter, one line of computation."""
+class Negative(FFmpegEffect):
+    """Complete example: an FFmpeg filter, without parameter."""
 
     type_id = "negative"
     label = "Couleurs négatives"
     description = "Inverse les couleurs de l'image."
 
-    def apply(self, frame, t, values, duration):
-        return 255 - frame
+    def filters(self, values):
+        return [("negate", "")]
 
 
-# TODO(S5) — the other video effects of the CDC. For each one: a class like ``Negative``,
-# its parameters in ``params = (Param(...), ...)`` and the computation in ``apply``.
+# TODO(S5) — the other video effects of the CDC.
 #
-# * Flou ("blur"): Param intensité 0-100 %; cv2.GaussianBlur(frame, (0, 0), sigma) with a
-#   sigma proportional to the width (e.g. intensité / 100 * width * 0.02).
+# With an FFmpeg filter (class like ``Negative``, options built from the ``Param`` values):
+# * Flou ("blur"):                  [("gblur", f"sigma={...}")], sigma proportional to the picture width
+# * Noir et blanc ("black_and_white"): [("hue", "s=0")]
+# * Saturation ("saturation"):      [("hue", f"s={...}")]  (s=1: unchanged, 0: grey, 2: very colourful)
+# * Correction de couleur ("color_correction"):
+#       [("exposure", f"exposure={...}"), ("colortemperature", f"temperature={...}")]
+#       for the contrast: ("colorcontrast", ...) or ("lutrgb", ...)
+#   ``eq`` (brightness/contrast) is NOT in the FFmpeg of PyAV; list of the filters available:
+#   ``sorted(av.filter.filters_available)``.
+#
+# Without a ready-made filter (class ``VideoEffect``, computation in ``apply`` with OpenCV):
 # * Paillettes ("sparkles"): small bright crosses at fixed random positions
 #   (np.random.default_rng(seed)) whose brightness blinks with t; draw them on a black
 #   layer (cv2.line, cv2.circle), blur the layer for a glow, add it with cv2.add.
@@ -36,9 +44,4 @@ class Negative(VideoEffect):
 # * Boing boing ("boing"): the camera zooms in while going up and zooms out while going
 #   down: wave = sin(2π f t); scale = 1 + amplitude * (wave + 1) / 2; vertical shift
 #   = (scale - 1) * height / 2 * wave; apply with cv2.warpAffine.
-# * Noir et blanc ("black_and_white"): cv2.cvtColor to grey and back to 3 channels,
-#   mixed with the original by cv2.addWeighted (intensité).
 # * Effet trou noir ("black_hole"): to define (cv2.remap with a spiral distortion?).
-# * Saturation ("saturation"): cv2.addWeighted(frame, k, grey, 1 - k, 0) with k = 1 + amount.
-# * Correction de couleur ("color_correction"): luminosité, contraste, température;
-#   build a lookup table of 256 values per channel and apply it with cv2.LUT.

@@ -2,15 +2,23 @@
 
 An effect declares its parameters with :class:`Param`; the settings panel of the
 effects pop-up is generated from these declarations. To add an effect, write a
-subclass of :class:`VideoEffect` or :class:`AudioEffect` decorated with
-:func:`register` in ``video.py`` or ``audio.py``: nothing else has to change.
+subclass decorated with :func:`register` in ``video.py`` or ``audio.py``:
+
+* :class:`FFmpegEffect` / :class:`PedalboardEffect`: the effect exists in a library
+  (FFmpeg filters, pedalboard); only give its settings. Use them whenever possible.
+* :class:`VideoEffect` / :class:`AudioEffect`: write the computation yourself
+  (OpenCV / NumPy), for the effects no library provides.
 """
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
+from fractions import Fraction
 
+import av
 import numpy as np
+import pedalboard
 
 VIDEO = "video"
 AUDIO = "audio"
@@ -139,6 +147,67 @@ class AudioEffect(Effect):
             Transformed samples of the same shape.
         """
         raise NotImplementedError
+
+
+# --------------------------------------------------------------------------------------------------
+# Effects provided by libraries: no computation to write, only the settings of the library.
+# --------------------------------------------------------------------------------------------------
+_graphs = threading.local()  # filter graphs of each thread (a graph cannot be shared between threads)
+
+
+class FFmpegEffect(VideoEffect):
+    """Video effect made of FFmpeg filters (list: https://ffmpeg.org/ffmpeg-filters.html).
+
+    A subclass only implements :meth:`filters`. Example: ``[("gblur", "sigma=5")]``.
+    The filters come with PyAV: nothing more to install.
+    """
+
+    def filters(self, values: dict) -> list[tuple[str, str]]:
+        """Return the FFmpeg filters to apply, as ``(name, options)``, built from the parameters."""
+        raise NotImplementedError
+
+    def apply(self, frame, t, values, duration):
+        height, width = frame.shape[:2]
+        graph = _filter_graph(tuple(self.filters(values)), width, height)
+        picture = av.VideoFrame.from_ndarray(frame, format="rgb24")
+        picture.pts = 0
+        graph.push(picture)
+        return graph.pull().to_ndarray(format="rgb24")
+
+
+def _filter_graph(filters: tuple, width: int, height: int) -> av.filter.Graph:
+    """Return a ready filter graph ``picture -> filters -> picture``, kept for the next frames."""
+    cache = _graphs.__dict__.setdefault("cache", {})
+    key = (filters, width, height)
+    if key not in cache:
+        if len(cache) > 16:  # the settings changed many times: forget the old graphs
+            cache.clear()
+        graph = av.filter.Graph()
+        node = graph.add_buffer(width=width, height=height, format="rgb24", time_base=Fraction(1, 1000))
+        for name, options in filters:
+            next_node = graph.add(name, options)
+            node.link_to(next_node)
+            node = next_node
+        node.link_to(graph.add("buffersink"))
+        graph.configure()
+        cache[key] = graph
+    return cache[key]
+
+
+class PedalboardEffect(AudioEffect):
+    """Audio effect made of Spotify's ``pedalboard`` plugins (Reverb, Delay, PitchShift, Chorus...).
+
+    A subclass only implements :meth:`plugins`. Doc: https://spotify.github.io/pedalboard/
+    """
+
+    def plugins(self, values: dict) -> list:
+        """Return the pedalboard plugins to apply, built from the parameters."""
+        raise NotImplementedError
+
+    def process(self, samples, values, sample_rate):
+        board = pedalboard.Pedalboard(self.plugins(values))
+        # pedalboard works on (channels, samples): transpose there and back
+        return board(samples.T.astype(np.float32), sample_rate).T
 
 
 _REGISTRY: dict[str, Effect] = {}
