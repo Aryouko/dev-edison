@@ -67,11 +67,12 @@ def stylesheet() -> str:
     QToolTip {{ background: {SURFACE_ALT}; color: {TEXT}; border: 1px solid {BORDER}; padding: 5px 8px; }}
 
     QWidget#HeaderBar {{ background: {SURFACE}; border-bottom: 1px solid {BORDER}; }}
-    QLabel#AppTitle {{ font-size: 13pt; font-weight: 800; letter-spacing: 1px; }}
+    QToolButton#HomeButton {{ font-size: 13pt; font-weight: 800; letter-spacing: 1px; padding: 4px 10px 4px 4px; }}
     QLabel#Muted, QLabel#ProjectLabel {{ color: {TEXT_MUTED}; }}
     QLabel#SectionLabel {{ font-size: 9pt; font-weight: 700; letter-spacing: 1px; color: {TEXT}; }}
-    QLabel#SectionTitle {{ font-size: 14pt; font-weight: 700; }}
-    QLabel#HeroTitle {{ font-size: 24pt; font-weight: 800; }}
+    QLabel#SectionTitle {{ font-size: 17pt; font-weight: 700; }}
+    QLabel#HeroTitle {{ font-size: 32pt; font-weight: 800; }}
+    QLabel#HeroSubtitle {{ font-size: 13pt; color: {TEXT_MUTED}; }}
     QLabel#DialogTitle {{ font-size: 13pt; font-weight: 700; }}
     QLabel#Toast {{ background: {SURFACE_ALT}; border: 1px solid {PRIMARY_LIGHT}; border-radius: 10px;
                     padding: 10px 16px; }}

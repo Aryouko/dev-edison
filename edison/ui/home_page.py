@@ -17,8 +17,9 @@ from edison.controller.recent import ProjectSummary, list_projects
 from edison.ui import icons, theme
 from edison.ui.painting import draw_cover, draw_pixmap, rounded
 
-CARD_SIZE = QSize(230, 196)
-THUMB_HEIGHT = 130
+CARD_SIZE = QSize(290, 246)
+THUMB_HEIGHT = 168
+SHOWCASE_SIZE = QSize(176, 312)  # example video on the right of the welcome text
 
 
 class _Card(QAbstractButton):
@@ -51,11 +52,11 @@ class _NewProjectCard(_Card):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(self.rect()).adjusted(2, 2, -2, -2)
         painter.fillPath(rounded(rect, 14), QColor("#ecff5c" if self._hovered else theme.ACCENT))
-        size = 44
-        draw_pixmap(painter, QRectF(rect.center().x() - size / 2, rect.center().y() - size / 2 - 14, size, size),
+        size = 54
+        draw_pixmap(painter, QRectF(rect.center().x() - size / 2, rect.center().y() - size / 2 - 16, size, size),
                     icons.pixmap("plus", theme.INK, size))
         font = QFont(painter.font())
-        font.setPointSizeF(11)
+        font.setPointSizeF(13)
         font.setBold(True)
         painter.setFont(font)
         painter.setPen(QColor(theme.INK))
@@ -125,7 +126,7 @@ class _ProjectCard(_Card):
             draw_cover(painter, thumb, self._thumbnail)
         painter.restore()
         font = QFont(painter.font())
-        font.setPointSizeF(10.5)
+        font.setPointSizeF(12)
         font.setBold(True)
         painter.setFont(font)
         painter.setPen(QColor(theme.TEXT))
@@ -133,15 +134,45 @@ class _ProjectCard(_Card):
         name = painter.fontMetrics().elidedText(self.summary.name, Qt.TextElideMode.ElideRight, int(text.width()))
         painter.drawText(text, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, name)
         font.setBold(False)
-        font.setPointSizeF(9)
+        font.setPointSizeF(10)
         painter.setFont(font)
         painter.setPen(QColor(theme.TEXT_MUTED))
         date = datetime.fromtimestamp(self.summary.saved_at).strftime("Modifié le %d/%m/%Y à %H:%M")
-        painter.drawText(text.adjusted(0, 22, 0, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, date)
+        painter.drawText(text.adjusted(0, 26, 0, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, date)
         if self._hovered:
             painter.setPen(QPen(QColor(theme.PRIMARY_LIGHT), 2))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawPath(card)
+
+
+class _Showcase(QWidget):
+    """Picture of a video made with Edison, with a play badge, on the right of the welcome text.
+
+    To change it, replace ``edison/assets/home_showcase.jpg`` (portrait picture, about 9:16).
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(SHOWCASE_SIZE)
+        self.setToolTip("Exemple de vidéo réalisée avec Edison")
+        self._picture = QPixmap(str(ASSETS_DIR / "home_showcase.jpg"))
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        rect = QRectF(self.rect()).adjusted(2, 2, -2, -2)
+        frame = rounded(rect, 18)
+        painter.save()
+        painter.setClipPath(frame)
+        draw_cover(painter, rect, self._picture)
+        painter.restore()
+        painter.setPen(QPen(QColor(theme.PRIMARY_LIGHT), 3))
+        painter.drawPath(frame)
+        badge = QRectF(rect.center().x() - 28, rect.center().y() - 28, 56, 56)  # play button, as in a player
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(theme.ACCENT))
+        painter.drawEllipse(badge)
+        draw_pixmap(painter, badge.adjusted(16, 16, -14, -16), icons.pixmap("play", theme.INK, 24))
 
 
 class _Carousel(QScrollArea):
@@ -181,11 +212,11 @@ class HomePage(QWidget):
 
         waving = QLabel()
         waving.setPixmap(QPixmap(str(ASSETS_DIR / "mascot_waving.png")).scaledToHeight(
-            150, Qt.TransformationMode.SmoothTransformation))
+            190, Qt.TransformationMode.SmoothTransformation))
         title = QLabel("Bienvenue dans Edison")
         title.setObjectName("HeroTitle")
         subtitle = QLabel("Créez un nouveau projet ou reprenez un montage en cours.")
-        subtitle.setObjectName("Muted")
+        subtitle.setObjectName("HeroSubtitle")
         texts = QVBoxLayout()
         texts.addStretch()
         texts.addWidget(title)
@@ -196,6 +227,7 @@ class HomePage(QWidget):
         hero.addWidget(waving)
         hero.addLayout(texts)
         hero.addStretch()
+        hero.addWidget(_Showcase())
 
         section = QLabel("Mes projets")
         section.setObjectName("SectionTitle")
@@ -212,8 +244,8 @@ class HomePage(QWidget):
         self._empty.setObjectName("Muted")
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(56, 40, 56, 40)
-        layout.setSpacing(20)
+        layout.setContentsMargins(64, 36, 64, 36)
+        layout.setSpacing(22)
         layout.addLayout(hero)
         layout.addSpacing(10)
         layout.addLayout(section_row)
