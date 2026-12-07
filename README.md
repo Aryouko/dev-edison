@@ -36,7 +36,7 @@ Les médias de test (`tests/assets/`) sont courts et légers.
 
 | Action | Comment |
 |---|---|
-| Importer des médias | Case « + » de l'onglet Import, ou glisser des fichiers depuis l'explorateur |
+| Importer des médias | Vidéos, sons ou images : case « + » de l'onglet Import, ou glisser des fichiers depuis l'explorateur (une image dure 5 s, rognable librement) |
 | Ajouter un média à la trame | Glisser sa vignette sur une piste, ou double-cliquer dessus |
 | Déplacer un clip | Glisser-déposer (même piste ou autre piste du même type) |
 | Rogner un clip | Tirer sur son bord gauche ou droit |
@@ -58,7 +58,7 @@ Les médias de test (`tests/assets/`) sont courts et légers.
 ```
 edison/
 ├── model/          Modèle de données sans Qt (Project → Track → Clip → EffectInstance) et opérations d'édition
-├── effects/        Effets en plugins : base.py (Effect, Param, registre), video.py, audio.py
+├── effects/        Effets en plugins : base.py (Effect, Param, registre, liens FFmpeg / pedalboard), video.py, audio.py
 ├── media/          Lecture des fichiers : analyse, décodage vidéo (PyAV), décodage audio (FFmpeg)
 ├── render/         render_frame / mix_audio (utilisés par l'aperçu ET l'export), cache des effets audio, export
 ├── controller/     Contrôleur du projet (sélection, undo/redo via QUndoStack) et lecteur temps réel
@@ -74,23 +74,33 @@ edison/
 - Le rendu de l'aperçu, le mixage audio, les imports et l'export tournent hors du thread de
   l'interface, sur une copie du projet.
 
-## Ajouter un effet
+## Effets
 
-Un effet est une classe décorée par `@register` dans `edison/effects/video.py` (ou `audio.py`).
-Ses paramètres sont déclarés avec `Param` : la pop-up des effets génère les réglages toute seule.
+| Effet | Réalisé avec |
+|---|---|
+| Flou, noir et blanc, saturation, correction de couleur, couleurs négatives | Filtres FFmpeg inclus dans PyAV (`gblur`, `hue`, `lutrgb`, `negate`) |
+| Paillettes, étoile filante, boing boing, trou noir | Calcul OpenCV (aucune bibliothèque ne les propose) |
+| Réverbération, écho, hauteur | [pedalboard](https://spotify.github.io/pedalboard/) de Spotify |
+| Fondu entrant / sortant | Enveloppe de volume du mixeur (stockée sur le clip) |
+
+### Ajouter un effet
+
+Une classe décorée par `@register` dans `edison/effects/video.py` (ou `audio.py`) : la pop-up
+génère les réglages à partir des `Param`, et `tests/test_effects.py` teste chaque effet automatiquement.
+Quand une bibliothèque fournit l'effet, il suffit de donner ses options :
 
 ```python
 @register
-class BlackHole(VideoEffect):
-    type_id = "black_hole"          # identifiant enregistré dans les projets : ne plus le changer
-    label = "Effet trou noir"
-    description = "L'image est aspirée vers le centre."
-    params = (Param("strength", "Intensité", 50, 0, 100, suffix=" %"),)
+class Vignette(FFmpegEffect):              # filtre FFmpeg : liste avec sorted(av.filter.filters_available)
+    type_id = "vignette"                   # enregistré dans les projets : ne plus le changer
+    label = "Vignette"
+    description = "Assombrit les bords de l'image."
+    params = (Param("angle", "Intensité", 30, 5, 80, suffix=" °"),)
 
-    def apply(self, frame, t, values, duration):
-        # frame : image RGB uint8 ; t : temps depuis le début du clip ; values["strength"]
-        return frame
+    def filters(self, values, width, height):
+        return [("vignette", f"angle={values['angle']}*PI/180")]
 ```
 
+Sinon, hériter de `VideoEffect` / `AudioEffect` et écrire le calcul dans `apply` / `process`.
 Les tailles doivent être relatives à la largeur de l'image, pour que l'aperçu (image réduite)
 et l'export (pleine taille) donnent le même résultat.

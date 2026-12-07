@@ -1,5 +1,7 @@
 """Integration tests: import, render_frame, audio mix and export."""
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -8,6 +10,8 @@ from edison.media.probe import UnsupportedMediaError, probe_media
 from edison.model import editing
 from edison.render.exporter import ExportError, ExportSettings, export_project
 from edison.render.renderer import MediaSources, mix_audio, render_frame
+
+ASSETS = Path(__file__).parent / "assets"
 
 
 def test_probe_reads_the_video_properties(video_media):
@@ -63,3 +67,36 @@ def test_export_of_a_short_montage_is_readable(tmp_path, project, video_media, a
 def test_export_of_an_empty_timeline_fails(tmp_path, project, audio_store):
     with pytest.raises(ExportError):
         export_project(project, ExportSettings(str(tmp_path / "empty.mp4")), audio_store)
+
+
+# ------------------------------------------------------------------- images
+def test_image_is_imported_as_a_picture_of_fixed_duration():
+    from edison.config import DEFAULT_IMAGE_DURATION
+    from edison.media.probe import video_thumbnail
+
+    image = probe_media(str(ASSETS / "image.png"))
+    assert (image.kind, image.duration, image.has_audio) == ("image", DEFAULT_IMAGE_DURATION, False)
+    assert (image.width, image.height) == (320, 180)
+    assert video_thumbnail(image, 160).shape == (90, 160, 3)
+
+
+def test_unreadable_image_is_refused(tmp_path):
+    fake = tmp_path / "broken.png"
+    fake.write_text("not an image")
+    with pytest.raises(UnsupportedMediaError):
+        probe_media(str(fake))
+
+
+def test_image_goes_on_a_video_track_can_be_extended_and_is_rendered(project):
+    image = probe_media(str(ASSETS / "image.png"))
+    project.media.append(image)
+    (clip,) = editing.add_media(project, image, 0.0)
+    assert project.find_clip(clip.id)[0].kind == "video"
+    editing.trim_clip(project, clip.id, "end", 10.0)  # an image has no length limit
+    assert clip.duration == pytest.approx(15.0)
+    sources = MediaSources()
+    try:
+        frame = render_frame(project, 12.0, 160, 90, sources)
+    finally:
+        sources.close()
+    assert frame.mean() > 20

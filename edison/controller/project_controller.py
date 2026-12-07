@@ -23,7 +23,7 @@ from edison.media.audio import AudioStore, waveform_peaks
 from edison.media.probe import UnsupportedMediaError, is_supported, probe_media, video_thumbnail
 from edison.model import editing
 from edison.model.editing import EditError
-from edison.model.project import VIDEO, Media, Project, load_project, save_project
+from edison.model.project import IMAGE, VIDEO, Media, Project, load_project, save_project
 from edison.render.audio_effects import AudioEffectCache
 from edison.render.renderer import MediaSources, render_frame
 from edison.utils import fit_size
@@ -71,7 +71,7 @@ class _ImportTask(QRunnable):
         try:
             media = self._media or probe_media(self.path)
             samples = self._store.load(media) if media.has_audio else None
-            if media.kind == VIDEO:
+            if media.kind in (VIDEO, IMAGE):
                 preview = video_thumbnail(media)
             else:
                 preview = waveform_peaks(samples, THUMBNAIL_BINS)

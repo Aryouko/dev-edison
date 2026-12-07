@@ -9,6 +9,8 @@ PROJECT_FORMAT_VERSION = 1
 
 VIDEO_EXTENSIONS = (".mp4", ".mkv", ".mov", ".avi", ".webm")
 AUDIO_EXTENSIONS = (".mp3", ".wav", ".ogg", ".flac", ".m4a")
+IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".bmp", ".webp")
+DEFAULT_IMAGE_DURATION = 5.0  # seconds on the timeline; an image clip can then be trimmed freely
 
 # Every audio source is decoded to this format so clips can be mixed directly.
 SAMPLE_RATE = 48_000

@@ -5,9 +5,10 @@ from pathlib import Path
 import av
 import numpy as np
 
-from edison.config import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
+from edison.config import AUDIO_EXTENSIONS, DEFAULT_IMAGE_DURATION, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
+from edison.media.image import image_size, load_image
 from edison.media.video_decoder import VideoDecoder
-from edison.model.project import AUDIO, VIDEO, Media, new_id
+from edison.model.project import AUDIO, IMAGE, VIDEO, Media, new_id
 from edison.utils import fit_size
 
 
@@ -19,12 +20,13 @@ def accepted_formats_text() -> str:
     """Return the list of accepted formats, shown in error messages."""
     video = ", ".join(ext[1:] for ext in VIDEO_EXTENSIONS)
     audio = ", ".join(ext[1:] for ext in AUDIO_EXTENSIONS)
-    return f"Vidéo : {video}\nAudio : {audio}"
+    image = ", ".join(ext[1:] for ext in IMAGE_EXTENSIONS)
+    return f"Vidéo : {video}\nAudio : {audio}\nImage : {image}"
 
 
 def is_supported(path: str) -> bool:
     """Return True if the extension of ``path`` is accepted."""
-    return Path(path).suffix.lower() in VIDEO_EXTENSIONS + AUDIO_EXTENSIONS
+    return Path(path).suffix.lower() in VIDEO_EXTENSIONS + AUDIO_EXTENSIONS + IMAGE_EXTENSIONS
 
 
 def probe_media(path: str) -> Media:
@@ -47,6 +49,8 @@ def probe_media(path: str) -> Media:
     """
     if not is_supported(path):
         raise UnsupportedMediaError("Format non pris en charge.")
+    if Path(path).suffix.lower() in IMAGE_EXTENSIONS:
+        return _probe_image(path)
     is_video_file = Path(path).suffix.lower() in VIDEO_EXTENSIONS
     try:
         container = av.open(path)
@@ -71,6 +75,16 @@ def probe_media(path: str) -> Media:
     return media
 
 
+def _probe_image(path: str) -> Media:
+    """An image lasts ``DEFAULT_IMAGE_DURATION`` on the timeline."""
+    try:
+        width, height = image_size(path)
+    except OSError as error:
+        raise UnsupportedMediaError("Image illisible ou corrompue.") from error
+    return Media(id=new_id(), path=str(Path(path).resolve()), kind=IMAGE, duration=DEFAULT_IMAGE_DURATION,
+                 width=width, height=height)
+
+
 def _duration(container, stream) -> float:
     if stream.duration is not None and stream.time_base is not None:
         return float(stream.duration * stream.time_base)
@@ -80,7 +94,9 @@ def _duration(container, stream) -> float:
 
 
 def video_thumbnail(media: Media, max_width: int = 320) -> np.ndarray | None:
-    """Return a picture of the video (at 10 % of its duration, 1 s at most)."""
+    """Return a picture of the video (at 10 % of its duration, 1 s at most) or of the image."""
+    if media.kind == IMAGE:
+        return load_image(media.path, max_width)
     width, height = fit_size(media.width, media.height, max_width, max_width)
     decoder = VideoDecoder(media.path)
     try:

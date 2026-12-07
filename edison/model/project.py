@@ -17,6 +17,7 @@ from edison.config import DEFAULT_FPS, DEFAULT_HEIGHT, DEFAULT_WIDTH, PROJECT_FO
 
 VIDEO = "video"
 AUDIO = "audio"
+IMAGE = "image"  # kind of a media only: an image goes on a video track
 EFFECT = "effect"  # kind of the tracks holding effect blocks (applied to the whole picture)
 
 
@@ -40,13 +41,13 @@ class Media:
     path : str
         Absolute path of the file.
     kind : str
-        ``VIDEO`` or ``AUDIO``.
+        ``VIDEO``, ``AUDIO`` or ``IMAGE``.
     duration : float
-        Duration in seconds.
+        Duration in seconds (``DEFAULT_IMAGE_DURATION`` for an image).
     has_audio : bool
         True if the file contains an audio stream.
     width, height : int
-        Picture size (videos only).
+        Picture size (videos and images).
     fps : float
         Frame rate (videos only).
     imported_at : float
@@ -67,6 +68,11 @@ class Media:
     def name(self) -> str:
         """File name shown to the user."""
         return Path(self.path).name
+
+    @property
+    def track_kind(self) -> str:
+        """Kind of track receiving this media: an image goes on a video track."""
+        return VIDEO if self.kind == IMAGE else self.kind
 
 
 @dataclass

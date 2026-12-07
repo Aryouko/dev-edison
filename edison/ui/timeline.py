@@ -617,7 +617,7 @@ class TimelineWidget(QWidget):
         if drop is None:
             return
         ghost = Clip("", drop.media.id, drop.start, 0.0, drop.media.duration)
-        for track_id, kind in ((drop.plan.main_track_id, drop.media.kind),
+        for track_id, kind in ((drop.plan.main_track_id, drop.media.track_kind),
                                (drop.plan.audio_track_id if drop.plan.needs_audio else None, AUDIO)):
             index = self._track_index(track_id)
             if index is not None:

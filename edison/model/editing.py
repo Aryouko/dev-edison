@@ -11,7 +11,7 @@ import math
 from dataclasses import dataclass, replace
 
 from edison.effects.audio import FADE
-from edison.model.project import AUDIO, EFFECT, VIDEO, Clip, EffectInstance, Media, Project, Track, new_id
+from edison.model.project import AUDIO, EFFECT, IMAGE, VIDEO, Clip, EffectInstance, Media, Project, Track, new_id
 
 EPSILON = 1e-6
 MIN_CLIP_DURATION = 0.1
@@ -130,11 +130,11 @@ def plan_add_media(project: Project, media: Media, start: float, hovered_track_i
     """
     end = start + media.duration
     hovered = project.get_track(hovered_track_id)
-    if hovered is not None and hovered.kind == media.kind:
+    if hovered is not None and hovered.kind == media.track_kind:
         main = hovered
         valid = not overlaps(hovered, start, end)
     else:
-        main = next((t for t in project.tracks_of(media.kind) if not overlaps(t, start, end)), None)
+        main = next((t for t in project.tracks_of(media.track_kind) if not overlaps(t, start, end)), None)
         valid = True
     valid = valid and start >= 0
     needs_audio = media.kind == VIDEO and media.has_audio
@@ -157,7 +157,7 @@ def add_media(project: Project, media: Media, start: float, hovered_track_id: st
     plan = plan_add_media(project, media, start, hovered_track_id)
     if not plan.valid:
         raise EditError("Cet emplacement est déjà occupé par un autre clip.")
-    main_track = project.get_track(plan.main_track_id) or add_track(project, media.kind)
+    main_track = project.get_track(plan.main_track_id) or add_track(project, media.track_kind)
     clip = Clip(new_id(), media.id, start, 0.0, media.duration)
     main_track.clips.append(clip)
     main_track.sort()
@@ -174,7 +174,7 @@ def add_media(project: Project, media: Media, start: float, hovered_track_id: st
 
 def append_position(project: Project, media: Media) -> float:
     """Return the end of the first track able to receive ``media`` (used by double-click)."""
-    track = next(iter(project.tracks_of(media.kind)), None)
+    track = next(iter(project.tracks_of(media.track_kind)), None)
     return track.end if track else 0.0
 
 
@@ -260,7 +260,7 @@ def trim_bounds(project: Project, clip_id: str, edge: str) -> tuple[float, float
     low, high = -math.inf, math.inf
     for track, clip in group:
         media = project.get_media(clip.media_id)
-        if clip.is_effect_block:  # an effect block has no source: only its neighbours limit it
+        if clip.is_effect_block or (media and media.kind == IMAGE):  # no source length: only the neighbours limit it
             media_duration, in_point = math.inf, math.inf
         else:
             media_duration = media.duration if media else clip.source_end

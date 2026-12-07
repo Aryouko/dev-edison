@@ -7,13 +7,15 @@ the export, which guarantees that what is seen is what is exported.
 import logging
 import os
 
+import cv2
 import numpy as np
 
 from edison.config import CHANNELS, PREVIEW_MAX_HEIGHT, PREVIEW_MAX_WIDTH, SAMPLE_RATE
 from edison.media.audio import AudioStore
+from edison.media.image import load_image
 from edison.media.video_decoder import VideoDecoder
 from edison.effects import get_effect
-from edison.model.project import AUDIO, EFFECT, VIDEO, Clip, Media, Project
+from edison.model.project import AUDIO, EFFECT, IMAGE, VIDEO, Clip, Media, Project
 from edison.render.audio_effects import AudioEffectCache, audio_effects
 from edison.utils import fit_size
 
@@ -21,10 +23,30 @@ logger = logging.getLogger(__name__)
 
 
 class MediaSources:
-    """Video decoders opened by one thread (a decoder cannot be shared)."""
+    """Video decoders and images opened by one thread (a decoder cannot be shared)."""
 
     def __init__(self):
         self._decoders: dict[str, VideoDecoder | None] = {}
+        self._images: dict[tuple, np.ndarray | None] = {}  # (media id, width, height) -> resized picture
+
+    def picture(self, media: Media, time: float, width: int, height: int) -> np.ndarray | None:
+        """Return the picture of a video at ``time`` (time in the file) or of an image."""
+        if media.kind == IMAGE:
+            return self._image(media, width, height)
+        decoder = self.decoder(media)
+        return decoder.frame_at(time, width, height) if decoder else None
+
+    def _image(self, media: Media, width: int, height: int) -> np.ndarray | None:
+        """An image is read once, then kept at each requested size (preview and export sizes)."""
+        key = (media.id, width, height)
+        if key not in self._images:
+            try:
+                picture = cv2.resize(load_image(media.path), (width, height), interpolation=cv2.INTER_AREA)
+            except OSError:  # missing or unreadable file: the clip stays black
+                logger.warning("Cannot read %s", media.path)
+                picture = None
+            self._images[key] = picture
+        return self._images[key]
 
     def decoder(self, media: Media) -> VideoDecoder | None:
         """Return the decoder of a media, opened on first use (None if the file is unreadable)."""
@@ -44,6 +66,7 @@ class MediaSources:
             if decoder is not None:
                 decoder.close()
         self._decoders.clear()
+        self._images.clear()
 
 
 def preview_size(project: Project) -> tuple[int, int]:
@@ -78,11 +101,10 @@ def render_frame(project: Project, time: float, width: int, height: int, sources
     for track in project.tracks_of(VIDEO):
         clip = track.clip_at(time)
         media = project.get_media(clip.media_id) if clip else None
-        decoder = sources.decoder(media) if media else None
-        if decoder is None:
+        if media is None:
             continue
         fitted_width, fitted_height = fit_size(media.width, media.height, width, height)
-        picture = decoder.frame_at(clip.in_point + time - clip.start, fitted_width, fitted_height)
+        picture = sources.picture(media, clip.in_point + time - clip.start, fitted_width, fitted_height)
         if picture is None:
             continue
         top, left = (height - fitted_height) // 2, (width - fitted_width) // 2

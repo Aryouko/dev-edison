@@ -38,6 +38,8 @@ _PATHS = {
     "export": '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
     "sort": '<path d="M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4"/>',
     "import": '<path d="M12 15V4M7 9l5-5 5 5M5 20h14"/>',
+    "image": '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/>'
+             '<path d="M21 16l-5-5-9 9"/>',
     "sparkles": '<path d="M11 3l1.9 5.1L18 10l-5.1 1.9L11 17l-1.9-5.1L4 10l5.1-1.9z"/>'
                 '<path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/>',
 }

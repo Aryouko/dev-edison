@@ -7,9 +7,9 @@ from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QPainter, QPen, 
 from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu,
                                QMessageBox, QPushButton, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
 
-from edison.config import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
+from edison.config import AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
 from edison.media.probe import accepted_formats_text
-from edison.model.project import AUDIO, VIDEO
+from edison.model.project import AUDIO, IMAGE, VIDEO
 from edison.ui import icons, theme
 from edison.ui.widgets import ComboBox
 from edison.ui.painting import draw_cover, draw_pixmap, rounded, to_qimage
@@ -24,7 +24,8 @@ SORT_OPTIONS = {
     "az": ("A-Z", "A-Z"),
     "za": ("Z-A", "Z-A"),
 }
-FILTER_OPTIONS = {"all": "Tout", VIDEO: "Vidéo", AUDIO: "Audio"}
+FILTER_OPTIONS = {"all": "Tout", VIDEO: "Vidéo", AUDIO: "Audio", IMAGE: "Image"}
+BADGE_ICONS = {VIDEO: "play", AUDIO: "audio", IMAGE: "image"}  # small icon in the corner of a tile
 
 TILE_SIZE = QSize(150, 132)
 THUMB_HEIGHT = 84
@@ -86,7 +87,7 @@ class _MediaDelegate(QStyledItemDelegate):
         elif preview is None:
             painter.setPen(QColor(theme.TEXT_MUTED))
             painter.drawText(thumb, Qt.AlignmentFlag.AlignCenter, "Chargement…")
-        elif media.kind == VIDEO:
+        elif media.kind in (VIDEO, IMAGE):
             draw_cover(painter, thumb, self._video_pixmap(media.id, preview))
         else:
             self._paint_waveform(painter, thumb, preview)
@@ -96,7 +97,7 @@ class _MediaDelegate(QStyledItemDelegate):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(theme.PRIMARY))
         painter.drawEllipse(badge)
-        badge_icon = icons.pixmap("play" if media.kind == VIDEO else "audio", theme.TEXT, 12)
+        badge_icon = icons.pixmap(BADGE_ICONS[media.kind], theme.TEXT, 12)
         draw_pixmap(painter, badge.adjusted(5, 5, -5, -5), badge_icon)
         if selected or hovered:
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -293,7 +294,7 @@ class ImportPanel(QWidget):
         media = self._sorted_media()
         add_item = QListWidgetItem()
         add_item.setData(Qt.ItemDataRole.UserRole, ADD_ITEM)
-        add_item.setToolTip("Importer des vidéos ou des audios")
+        add_item.setToolTip("Importer des vidéos, des audios ou des images")
         add_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
         if self._sort == "recent":  # "+" first when the most recent imports come first, last otherwise
             self._list.addItem(add_item)
@@ -311,11 +312,14 @@ class ImportPanel(QWidget):
     # ------------------------------------------------------------ interactions
     def open_file_dialog(self) -> None:
         """Choose files to import."""
-        patterns = " ".join(f"*{ext}" for ext in VIDEO_EXTENSIONS + AUDIO_EXTENSIONS)
+        def patterns(extensions):
+            return " ".join(f"*{ext}" for ext in extensions)
+
         filters = ";;".join([
-            f"Médias ({patterns})",
-            f"Vidéos ({' '.join('*' + e for e in VIDEO_EXTENSIONS)})",
-            f"Audios ({' '.join('*' + e for e in AUDIO_EXTENSIONS)})",
+            f"Médias ({patterns(VIDEO_EXTENSIONS + AUDIO_EXTENSIONS + IMAGE_EXTENSIONS)})",
+            f"Vidéos ({patterns(VIDEO_EXTENSIONS)})",
+            f"Audios ({patterns(AUDIO_EXTENSIONS)})",
+            f"Images ({patterns(IMAGE_EXTENSIONS)})",
             "Tous les fichiers (*)",
         ])
         paths, _ = QFileDialog.getOpenFileNames(self, "Importer des médias", self._last_folder, filters)
