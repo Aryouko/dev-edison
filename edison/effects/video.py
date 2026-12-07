@@ -1,25 +1,24 @@
-"""Video effects (OpenCV + NumPy).
+"""Video effects, in the order of the CDC ("Pop-up effets" > "Vidéo").
 
-Every size is relative to the picture width, so the preview (small pictures)
-and the export (full size pictures) look the same. The pictures stay in uint8
-and use OpenCV functions: they are much faster than float NumPy computations,
-which matters for a smooth preview.
+* Effects provided by FFmpeg (``FFmpegEffect``): flou, noir et blanc, saturation,
+  correction de couleur, couleurs négatives. Only their options are given.
+* Effects written with OpenCV (``VideoEffect``), because no filter does them:
+  paillettes, étoile filante, boing boing, trou noir.
+
+Every size is relative to the picture width, so the preview (small pictures) and the
+export (full size pictures) look the same.
 """
 
 import math
+from functools import lru_cache
 
 import cv2
 import numpy as np
 
-from edison.effects.base import Param, VideoEffect, register
+from edison.effects.base import FFmpegEffect, Param, VideoEffect, register
 
 COLORS = (("gold", "Or"), ("white", "Blanc"), ("lime", "Citron"), ("purple", "Violet"))
 RGB = {"gold": (255, 214, 120), "white": (255, 255, 255), "lime": (225, 248, 37), "purple": (160, 90, 255)}
-
-
-def _gray(frame: np.ndarray) -> np.ndarray:
-    """Grey version of the picture, still with 3 channels."""
-    return cv2.cvtColor(cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY), cv2.COLOR_GRAY2RGB)
 
 
 def _add_light(frame: np.ndarray, light: np.ndarray) -> np.ndarray:
@@ -30,15 +29,15 @@ def _add_light(frame: np.ndarray, light: np.ndarray) -> np.ndarray:
 
 
 @register
-class Blur(VideoEffect):
+class Blur(FFmpegEffect):
     type_id = "blur"
     label = "Flou"
     description = "Adoucit l'image."
     params = (Param("strength", "Intensité", 40, 0, 100, suffix=" %"),)
 
-    def apply(self, frame, t, values, duration):
-        sigma = values["strength"] / 100 * frame.shape[1] * 0.02
-        return frame if sigma < 0.3 else cv2.GaussianBlur(frame, (0, 0), sigma)
+    def filters(self, values, width, height):
+        sigma = values["strength"] / 100 * width * 0.02
+        return [("gblur", f"sigma={sigma:.2f}")]
 
 
 @register
@@ -133,32 +132,69 @@ class Boing(VideoEffect):
 
 
 @register
-class BlackAndWhite(VideoEffect):
+class BlackAndWhite(FFmpegEffect):
     type_id = "black_and_white"
     label = "Noir et blanc"
     description = "Retire les couleurs."
     params = (Param("strength", "Intensité", 100, 0, 100, suffix=" %"),)
 
-    def apply(self, frame, t, values, duration):
-        mix = values["strength"] / 100
-        return cv2.addWeighted(frame, 1 - mix, _gray(frame), mix, 0)
+    def filters(self, values, width, height):
+        return [("hue", f"s={1 - values['strength'] / 100:.2f}")]  # s = 0: grey, 1: unchanged
+
+
+@lru_cache(maxsize=4)
+def _polar_grid(size: int) -> tuple[np.ndarray, np.ndarray]:
+    """Distance to the centre and angle of each pixel of a square (computed once per size)."""
+    ys, xs = np.indices((size, size), dtype=np.float32)
+    dx, dy = xs - size / 2, ys - size / 2
+    return np.hypot(dx, dy), np.arctan2(dy, dx)
 
 
 @register
-class Saturation(VideoEffect):
+class BlackHole(VideoEffect):
+    type_id = "black_hole"
+    label = "Effet trou noir"
+    description = "L'image tourbillonne et est aspirée vers un trou noir au centre."
+    params = (
+        Param("strength", "Intensité", 60, 0, 100, suffix=" %"),
+        Param("size", "Taille", 60, 10, 100, suffix=" %"),
+        Param("speed", "Vitesse de rotation", 0.5, 0.0, 3.0, 0.1, suffix=" tour/s"),
+    )
+
+    def apply(self, frame, t, values, duration):
+        height, width = frame.shape[:2]
+        radius = max(2, int(values["size"] / 100 * min(width, height) / 2))
+        # Only the square around the hole changes: compute it alone (much faster).
+        left, top = width // 2 - radius, height // 2 - radius
+        distance, angle = _polar_grid(2 * radius)
+        closeness = np.clip(1 - distance / radius, 0, 1)  # 1 at the centre, 0 at the edge of the hole
+        strength = values["strength"] / 100
+        # Twist (stronger near the centre, turning with time) and pull: each pixel shows a point farther away.
+        twist = closeness ** 2 * strength * (4 * math.pi) + closeness * 2 * math.pi * values["speed"] * t
+        source = distance * (1 + strength * closeness)
+        map_x = (width / 2 + source * np.cos(angle + twist)).astype(np.float32)
+        map_y = (height / 2 + source * np.sin(angle + twist)).astype(np.float32)
+        swirled = cv2.remap(frame, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+        # Darkness growing towards the centre, black disk in the middle (event horizon)
+        light = np.clip(1 - strength * closeness ** 3 * 1.4, 0, 1)
+        result = frame.copy()
+        result[top:top + 2 * radius, left:left + 2 * radius] = (swirled * light[..., None]).astype(np.uint8)
+        return result
+
+
+@register
+class Saturation(FFmpegEffect):
     type_id = "saturation"
     label = "Saturation"
     description = "Rend les couleurs plus vives ou plus ternes."
     params = (Param("amount", "Saturation", 40, -100, 100, suffix=" %"),)
 
-    def apply(self, frame, t, values, duration):
-        # colour = grey + (colour - grey) x factor, computed with saturation to [0, 255]
-        factor = 1 + values["amount"] / 100
-        return cv2.addWeighted(frame, factor, _gray(frame), 1 - factor, 0)
+    def filters(self, values, width, height):
+        return [("hue", f"s={1 + values['amount'] / 100:.2f}")]  # s = 0: grey, 1: unchanged, 2: very colourful
 
 
 @register
-class ColorCorrection(VideoEffect):
+class ColorCorrection(FFmpegEffect):
     type_id = "color_correction"
     label = "Correction de couleur"
     description = "Règle la luminosité, le contraste et la température de l'image."
@@ -168,21 +204,23 @@ class ColorCorrection(VideoEffect):
         Param("temperature", "Température", 0, -100, 100, suffix=" %"),
     )
 
-    def apply(self, frame, t, values, duration):
-        # One lookup table per channel: every pixel value is replaced by its corrected value.
-        levels = np.arange(256, dtype=np.float32)
-        levels = (levels - 128) * (1 + values["contrast"] / 100) + 128 + values["brightness"] / 100 * 128
+    def filters(self, values, width, height):
+        # ``eq`` (brightness/contrast) is missing from the FFmpeg of PyAV: ``lutrgb`` computes each channel.
+        contrast = 1 + values["contrast"] / 100
+        brightness = values["brightness"] / 100 * 128
         warmth = values["temperature"] / 100 * 40  # warm = more red, less blue
-        table = np.stack([levels + warmth, levels, levels - warmth], axis=1)
-        table = np.clip(table, 0, 255).astype(np.uint8).reshape(1, 256, 3)
-        return cv2.LUT(frame, table)
+
+        def level(shift):
+            return f"clip((val-128)*{contrast:.3f}+128+{brightness + shift:.2f},0,255)"
+
+        return [("lutrgb", f"r={level(warmth)}:g={level(0)}:b={level(-warmth)}")]
 
 
 @register
-class Negative(VideoEffect):
+class Negative(FFmpegEffect):
     type_id = "negative"
     label = "Couleurs négatives"
     description = "Inverse les couleurs de l'image."
 
-    def apply(self, frame, t, values, duration):
-        return 255 - frame
+    def filters(self, values, width, height):
+        return [("negate", "")]

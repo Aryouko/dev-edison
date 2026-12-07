@@ -1,34 +1,20 @@
-"""Audio effects (NumPy).
+"""Audio effects, in the order of the CDC ("Pop-up effets" > "Audio").
 
-An audio effect processes the whole sound of a clip at once (a reverberation
-or an echo needs what came before), then the result is kept in a cache
+Reverberation, echo and pitch come from Spotify's pedalboard (``PedalboardEffect``).
+An audio effect processes the whole sound of a clip at once (a reverberation or an
+echo needs what came before); the result is kept in a cache
 (see :mod:`edison.render.audio_effects`).
 """
 
-import numpy as np
+import pedalboard
 
-from edison.effects.base import AudioEffect, Param, register
+from edison.effects.base import AudioEffect, Param, PedalboardEffect, register
 
 FADE = "fade"  # stored as the fade_in / fade_out of the clip, not in its effect list
 
 
-def _mix(dry: np.ndarray, wet: np.ndarray, amount: float) -> np.ndarray:
-    return (dry * (1 - amount) + wet * amount).astype(np.float32)
-
-
-def _fft_convolve(signal: np.ndarray, kernel: np.ndarray) -> np.ndarray:
-    """Convolution of each channel, truncated to the length of ``signal``."""
-    size = 1 << (len(signal) + len(kernel) - 1).bit_length()
-    spectrum = np.fft.rfft(signal, size, axis=0) * np.fft.rfft(kernel, size, axis=0)
-    return np.fft.irfft(spectrum, size, axis=0)[:len(signal)]
-
-
-def _rms(samples: np.ndarray) -> float:
-    return float(np.sqrt(np.mean(samples ** 2))) if len(samples) else 0.0
-
-
 @register
-class Reverb(AudioEffect):
+class Reverb(PedalboardEffect):
     type_id = "reverb"
     label = "Réverbération"
     description = "Donne l'impression que le son résonne dans une pièce."
@@ -37,23 +23,13 @@ class Reverb(AudioEffect):
         Param("mix", "Mélange", 35, 0, 100, suffix=" %"),
     )
 
-    def process(self, samples, values, sample_rate):
-        length = int(values["size"] * sample_rate)
-        if len(samples) == 0 or length < 2:
-            return samples
-        time = np.arange(length) / sample_rate
-        rng = np.random.default_rng(7)
-        # Impulse response: noise decaying by 60 dB over the size of the room
-        response = rng.standard_normal((length, samples.shape[1])) * np.exp(-6.9 * time / values["size"])[:, None]
-        wet = _fft_convolve(samples, response)
-        level = _rms(wet)
-        if level > 0:
-            wet *= _rms(samples) / level
-        return _mix(samples, wet, values["mix"] / 100)
+    def plugins(self, values):
+        mix = values["mix"] / 100
+        return [pedalboard.Reverb(room_size=values["size"] / 4.0, wet_level=mix, dry_level=1 - mix)]
 
 
 @register
-class Echo(AudioEffect):
+class Echo(PedalboardEffect):
     type_id = "echo"
     label = "Écho"
     description = "Répète le son avec un léger retard."
@@ -63,70 +39,20 @@ class Echo(AudioEffect):
         Param("mix", "Mélange", 50, 0, 100, suffix=" %"),
     )
 
-    def process(self, samples, values, sample_rate):
-        delay = int(values["delay"] * sample_rate)
-        feedback = values["feedback"] / 100
-        wet = np.zeros_like(samples)
-        gain, offset = 1.0, delay
-        while gain > 0.01 and 0 < offset < len(samples):  # each repetition is quieter
-            wet[offset:] += samples[:len(samples) - offset] * gain
-            gain *= feedback
-            offset += delay
-        return np.clip(samples + wet * values["mix"] / 100, -1, 1).astype(np.float32)
+    def plugins(self, values):
+        return [pedalboard.Delay(delay_seconds=values["delay"], feedback=values["feedback"] / 100,
+                                 mix=values["mix"] / 100)]
 
 
 @register
-class Pitch(AudioEffect):
+class Pitch(PedalboardEffect):
     type_id = "pitch"
     label = "Hauteur (aigu / grave)"
     description = "Rend la voix plus aiguë ou plus grave sans changer la durée."
     params = (Param("semitones", "Demi-tons", 5, -12, 12),)
 
-    FRAME = 2048
-    HOP = 512
-
-    def process(self, samples, values, sample_rate):
-        ratio = 2 ** (values["semitones"] / 12)
-        if abs(ratio - 1) < 1e-3 or len(samples) < self.FRAME * 2:
-            return samples
-        if np.array_equal(samples[:, 0], samples[:, 1]):  # mono sound: process one channel only
-            return np.repeat(self._shift(samples[:, 0], ratio)[:, None], 2, axis=1)
-        return np.stack([self._shift(channel, ratio) for channel in samples.T], axis=1)
-
-    def _shift(self, channel: np.ndarray, ratio: float) -> np.ndarray:
-        # Stretch the duration by ``ratio`` keeping the pitch, then replay faster/slower
-        # to get back the original duration: only the pitch changes.
-        stretched = self._time_stretch(channel, ratio)
-        positions = np.linspace(0, len(stretched) - 1, len(channel))
-        return np.clip(np.interp(positions, np.arange(len(stretched)), stretched), -1, 1).astype(np.float32)
-
-    def _time_stretch(self, signal: np.ndarray, ratio: float) -> np.ndarray:
-        """Phase vocoder: make ``signal`` ``ratio`` times longer without changing its pitch."""
-        window = np.hanning(self.FRAME).astype(np.float32)
-        padded = np.pad(signal.astype(np.float32), (self.FRAME, self.FRAME))
-        count = (len(padded) - self.FRAME) // self.HOP
-        frames = np.lib.stride_tricks.sliding_window_view(padded, self.FRAME)[::self.HOP][:count]
-        spectra = np.fft.rfft(frames * window, axis=1)
-        magnitudes = np.abs(spectra).astype(np.float32)  # computed once, then indexed
-        phases = np.angle(spectra).astype(np.float32)
-        steps = np.arange(0, count - 1, 1 / ratio)
-        index = steps.astype(int)
-        fraction = (steps - index).astype(np.float32)[:, None]
-        magnitude = (1 - fraction) * magnitudes[index] + fraction * magnitudes[index + 1]
-        expected = (2 * np.pi * self.HOP * np.arange(spectra.shape[1]) / self.FRAME).astype(np.float32)
-        delta = phases[index + 1] - phases[index] - expected
-        delta -= np.float32(2 * np.pi) * np.round(delta / np.float32(2 * np.pi))
-        increments = np.vstack([np.zeros_like(expected), (expected + delta)[:-1]])
-        phase = phases[0] + np.cumsum(increments, axis=0)
-        output_frames = np.fft.irfft(magnitude * np.exp(1j * phase), self.FRAME, axis=1) * window
-        output = np.zeros(len(steps) * self.HOP + self.FRAME)
-        weights = np.zeros_like(output)
-        for position, frame in enumerate(output_frames):  # overlap-add
-            start = position * self.HOP
-            output[start:start + self.FRAME] += frame
-            weights[start:start + self.FRAME] += window ** 2
-        output /= np.maximum(weights, 1e-6)
-        return output[self.FRAME:len(output) - self.FRAME]
+    def plugins(self, values):
+        return [pedalboard.PitchShift(semitones=values["semitones"])]
 
 
 @register
