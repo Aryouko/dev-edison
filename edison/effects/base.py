@@ -78,6 +78,9 @@ class Effect:
         ``VIDEO`` or ``AUDIO``.
     params : tuple of Param
         Settings of the effect.
+    moves_pixels : bool
+        Video effect moving the pixels (blur, zoom, distortion): on an image with transparency,
+        the transparency is transformed the same way.
     """
 
     type_id = ""
@@ -85,6 +88,7 @@ class Effect:
     description = ""
     kind = VIDEO
     params: tuple[Param, ...] = ()
+    moves_pixels = False  # True for a video effect that moves the pixels (the transparency moves too)
 
     def values(self, params: dict) -> dict:
         """Complete saved parameters with the defaults and clamp them to their range."""

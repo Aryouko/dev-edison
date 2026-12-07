@@ -123,6 +123,11 @@ class Clip:
     effects : list of EffectInstance
         Effects applied in order. A clip of an effect track has no media (``media_id`` is
         empty) and exactly one effect, applied to the whole picture.
+    position_x, position_y : float
+        Centre of the picture of a video track clip, as a fraction of the output size
+        (0.5, 0.5 = centred). Relative values: the preview and the export match.
+    scale : float
+        Size of the picture: 1.0 = fitted in the output (as large as possible).
     """
 
     id: str
@@ -135,6 +140,9 @@ class Clip:
     fade_out: float = 0.0
     link_id: str | None = None
     effects: list[EffectInstance] = field(default_factory=list)
+    position_x: float = 0.5
+    position_y: float = 0.5
+    scale: float = 1.0
 
     @property
     def is_effect_block(self) -> bool:

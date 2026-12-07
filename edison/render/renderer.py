@@ -6,6 +6,7 @@ the export, which guarantees that what is seen is what is exported.
 
 import logging
 import os
+from collections import OrderedDict
 
 import cv2
 import numpy as np
@@ -25,28 +26,46 @@ logger = logging.getLogger(__name__)
 class MediaSources:
     """Video decoders and images opened by one thread (a decoder cannot be shared)."""
 
+    MAX_RESIZED_IMAGES = 16  # sizes kept per thread (a picture being resized asks for many sizes)
+
     def __init__(self):
         self._decoders: dict[str, VideoDecoder | None] = {}
-        self._images: dict[tuple, np.ndarray | None] = {}  # (media id, width, height) -> resized picture
+        self._originals: dict[str, np.ndarray | None] = {}  # media id -> image at its own size
+        self._resized: OrderedDict = OrderedDict()  # (media id, width, height) -> resized image
 
     def picture(self, media: Media, time: float, width: int, height: int) -> np.ndarray | None:
-        """Return the picture of a video at ``time`` (time in the file) or of an image."""
+        """Return the picture of a video at ``time`` (time in the file) or of an image.
+
+        Returns
+        -------
+        numpy.ndarray or None
+            RGB picture, or RGBA for an image with transparency; None if the file is unreadable.
+        """
         if media.kind == IMAGE:
             return self._image(media, width, height)
         decoder = self.decoder(media)
         return decoder.frame_at(time, width, height) if decoder else None
 
     def _image(self, media: Media, width: int, height: int) -> np.ndarray | None:
-        """An image is read once, then kept at each requested size (preview and export sizes)."""
-        key = (media.id, width, height)
-        if key not in self._images:
+        """An image is read once, then resized on demand (the last sizes are kept)."""
+        if media.id not in self._originals:
             try:
-                picture = cv2.resize(load_image(media.path), (width, height), interpolation=cv2.INTER_AREA)
-            except OSError:  # missing or unreadable file: the clip stays black
+                self._originals[media.id] = load_image(media.path, keep_alpha=True)
+            except OSError:  # missing or unreadable file: the clip is not drawn
                 logger.warning("Cannot read %s", media.path)
-                picture = None
-            self._images[key] = picture
-        return self._images[key]
+                self._originals[media.id] = None
+        original = self._originals[media.id]
+        if original is None:
+            return None
+        key = (media.id, width, height)
+        if key not in self._resized:
+            shrinking = width < original.shape[1]
+            self._resized[key] = cv2.resize(original, (width, height),
+                                            interpolation=cv2.INTER_AREA if shrinking else cv2.INTER_LINEAR)
+            if len(self._resized) > self.MAX_RESIZED_IMAGES:
+                self._resized.popitem(last=False)
+        self._resized.move_to_end(key)
+        return self._resized[key]
 
     def decoder(self, media: Media) -> VideoDecoder | None:
         """Return the decoder of a media, opened on first use (None if the file is unreadable)."""
@@ -66,7 +85,8 @@ class MediaSources:
             if decoder is not None:
                 decoder.close()
         self._decoders.clear()
-        self._images.clear()
+        self._originals.clear()
+        self._resized.clear()
 
 
 def preview_size(project: Project) -> tuple[int, int]:
@@ -74,12 +94,44 @@ def preview_size(project: Project) -> tuple[int, int]:
     return fit_size(project.width, project.height, PREVIEW_MAX_WIDTH, PREVIEW_MAX_HEIGHT)
 
 
+def visible_layers(project: Project, time: float) -> list[tuple[Clip, Media]]:
+    """Return the ``(clip, media)`` of the video tracks visible at ``time``, the one in front first."""
+    layers = []
+    for track in project.tracks_of(VIDEO):  # the top-most track is in front
+        clip = track.clip_at(time)
+        media = project.get_media(clip.media_id) if clip else None
+        if media is not None:
+            layers.append((clip, media))
+    return layers
+
+
+def layer_geometry(media: Media, clip: Clip, width: int, height: int) -> tuple[int, int, int, int]:
+    """Place of the picture of a clip in an output of ``width x height``.
+
+    The picture is first fitted in the output (as on a TV), then scaled by ``clip.scale``
+    and centred on ``(clip.position_x, clip.position_y)``. Used by the rendering AND by the
+    render area to draw the frame of the selected picture: both always agree.
+
+    Returns
+    -------
+    tuple of int
+        ``(left, top, picture_width, picture_height)`` in pixels of the output.
+    """
+    fitted_width, fitted_height = fit_size(media.width, media.height, width, height)
+    picture_width = max(2, round(fitted_width * clip.scale))
+    picture_height = max(2, round(fitted_height * clip.scale))
+    left = round(clip.position_x * width - picture_width / 2)
+    top = round(clip.position_y * height - picture_height / 2)
+    return left, top, picture_width, picture_height
+
+
 def render_frame(project: Project, time: float, width: int, height: int, sources: MediaSources) -> np.ndarray:
     """Render the picture of the timeline at ``time``.
 
-    The top-most video track having a clip at ``time`` is displayed, fitted in
-    the output with black bars if the aspect ratios differ. The effects of that
-    clip are applied, then the effect blocks of the effect tracks.
+    The visible clips of the video tracks are drawn from the bottom track to the top one:
+    each picture covers the ones below, except where it is transparent (images with an
+    alpha channel). Each clip is placed and sized by :func:`layer_geometry` and gets its
+    own effects; the effect blocks of the effect tracks are then applied to the whole picture.
 
     Parameters
     ----------
@@ -98,19 +150,11 @@ def render_frame(project: Project, time: float, width: int, height: int, sources
         RGB picture of shape ``(height, width, 3)``.
     """
     frame = np.zeros((height, width, 3), dtype=np.uint8)
-    for track in project.tracks_of(VIDEO):
-        clip = track.clip_at(time)
-        media = project.get_media(clip.media_id) if clip else None
-        if media is None:
-            continue
-        fitted_width, fitted_height = fit_size(media.width, media.height, width, height)
-        picture = sources.picture(media, clip.in_point + time - clip.start, fitted_width, fitted_height)
-        if picture is None:
-            continue
-        top, left = (height - fitted_height) // 2, (width - fitted_width) // 2
-        frame[top:top + fitted_height, left:left + fitted_width] = picture
-        frame = apply_video_effects(frame, clip, time)
-        break
+    for clip, media in reversed(visible_layers(project, time)):  # from the back to the front
+        left, top, picture_width, picture_height = layer_geometry(media, clip, width, height)
+        picture = sources.picture(media, clip.in_point + time - clip.start, picture_width, picture_height)
+        if picture is not None:
+            _paste(frame, apply_video_effects(picture, clip, time), left, top)
     for track in project.tracks_of(EFFECT):
         block = track.clip_at(time)
         if block is not None:
@@ -118,17 +162,45 @@ def render_frame(project: Project, time: float, width: int, height: int, sources
     return frame
 
 
-def apply_video_effects(frame: np.ndarray, clip: Clip, time: float) -> np.ndarray:
-    """Apply the video effects of a clip, in order (unknown effects are ignored)."""
+def _paste(frame: np.ndarray, picture: np.ndarray, left: int, top: int) -> None:
+    """Draw ``picture`` (RGB or RGBA) on ``frame`` at ``(left, top)``; the parts outside are cut."""
+    height, width = frame.shape[:2]
+    x0, y0 = max(left, 0), max(top, 0)
+    x1, y1 = min(left + picture.shape[1], width), min(top + picture.shape[0], height)
+    if x0 >= x1 or y0 >= y1:
+        return  # entirely outside the picture
+    part = picture[y0 - top:y1 - top, x0 - left:x1 - left]
+    if part.shape[2] == 3:
+        frame[y0:y1, x0:x1] = part
+        return
+    alpha = part[..., 3:4].astype(np.float32) / 255
+    background = frame[y0:y1, x0:x1].astype(np.float32)
+    frame[y0:y1, x0:x1] = (part[..., :3] * alpha + background * (1 - alpha)).astype(np.uint8)
+
+
+def apply_video_effects(picture: np.ndarray, clip: Clip, time: float) -> np.ndarray:
+    """Apply the video effects of a clip, in order (unknown effects are ignored).
+
+    For a picture with transparency, the effects change the colours; the effects that move
+    the pixels (``Effect.moves_pixels``: blur, bounce, black hole) also move the transparency.
+    """
+    if picture.shape[2] == 4:
+        colors, alpha = np.ascontiguousarray(picture[..., :3]), np.ascontiguousarray(picture[..., 3])
+    else:
+        colors, alpha = picture, None
     for effect in clip.effects:
         plugin = get_effect(effect.type)
         if plugin is None or plugin.kind != VIDEO:
             continue
+        values, local_time = plugin.values(effect.params), time - clip.start
         try:
-            frame = plugin.apply(frame, time - clip.start, plugin.values(effect.params), clip.duration)
+            colors = plugin.apply(colors, local_time, values, clip.duration)
+            if alpha is not None and plugin.moves_pixels:
+                alpha = plugin.apply(cv2.cvtColor(alpha, cv2.COLOR_GRAY2RGB), local_time, values, clip.duration)[..., 0]
         except Exception:  # a failing effect must not stop the playback or the export
             logger.exception("Effect %s failed", effect.type)
-    return np.ascontiguousarray(frame, dtype=np.uint8)
+    colors = np.ascontiguousarray(colors, dtype=np.uint8)
+    return colors if alpha is None else np.dstack([colors, alpha])
 
 
 def mix_audio(project: Project, start: int, count: int, store: AudioStore,

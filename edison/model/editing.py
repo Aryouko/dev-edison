@@ -15,6 +15,7 @@ from edison.model.project import AUDIO, EFFECT, IMAGE, VIDEO, Clip, EffectInstan
 
 EPSILON = 1e-6
 MIN_CLIP_DURATION = 0.1
+MIN_SCALE, MAX_SCALE = 0.05, 4.0  # size of a picture on the output (1.0 = fitted)
 JOIN_TOLERANCE = 1e-3
 DEFAULT_EFFECT_BLOCK_DURATION = 3.0
 TRACK_PREFIXES = {VIDEO: "Vidéo", AUDIO: "Audio", EFFECT: "Effets"}
@@ -125,18 +126,17 @@ class AddPlan:
 def plan_add_media(project: Project, media: Media, start: float, hovered_track_id: str | None = None) -> AddPlan:
     """Compute where a media dropped at ``start`` would go, without changing anything.
 
-    Dropped on a track of the right kind, the media goes on that track (if it is free).
-    Otherwise it goes on the first free track of its kind, or on a new track.
+    Dropped on a free place of a track of the right kind, the media goes on that track.
+    Otherwise it goes on the first free track of its kind, or on a new track (a new video
+    track is added on top: a picture dropped on a video is then superimposed in front of it).
     """
     end = start + media.duration
     hovered = project.get_track(hovered_track_id)
-    if hovered is not None and hovered.kind == media.track_kind:
+    if hovered is not None and hovered.kind == media.track_kind and not overlaps(hovered, start, end):
         main = hovered
-        valid = not overlaps(hovered, start, end)
     else:
         main = next((t for t in project.tracks_of(media.track_kind) if not overlaps(t, start, end)), None)
-        valid = True
-    valid = valid and start >= 0
+    valid = start >= 0
     needs_audio = media.kind == VIDEO and media.has_audio
     audio = None
     if needs_audio:
@@ -338,6 +338,7 @@ def can_merge(left: Clip, right: Clip) -> bool:
         and abs(left.end - right.start) < JOIN_TOLERANCE
         and abs(left.source_end - right.in_point) < JOIN_TOLERANCE
         and _effect_settings(left) == _effect_settings(right)
+        and (left.position_x, left.position_y, left.scale) == (right.position_x, right.position_y, right.scale)
     )
 
 
@@ -355,8 +356,8 @@ def merge_clips(project: Project, track_id: str, left_id: str, right_id: str) ->
     left = next((c for c in track.clips if c.id == left_id), None) if track else None
     right = next((c for c in track.clips if c.id == right_id), None) if track else None
     if left is None or right is None or not can_merge(left, right):
-        raise EditError("Seuls deux morceaux consécutifs d'un même média, avec les mêmes effets, "
-                        "peuvent être fusionnés (par exemple après une coupe).")
+        raise EditError("Seuls deux morceaux consécutifs d'un même média, avec les mêmes effets et la même "
+                        "position, peuvent être fusionnés (par exemple après une coupe).")
     pairs = [(track, left, right)]
     for linked_left in project.linked_clips(left):
         linked_track, _ = project.find_clip(linked_left.id)
@@ -428,6 +429,16 @@ def set_volume(project: Project, clip_ids, volume: float) -> None:
     """Set the volume (0 to 2, i.e. 0 to 200 %) of clips."""
     for _, clip in _group(project, clip_ids):
         clip.volume = min(max(volume, 0.0), 2.0)
+
+
+def set_transform(project: Project, clip_id: str, position_x: float, position_y: float, scale: float) -> None:
+    """Move and resize the picture of a video track clip (centre and size, relative to the output)."""
+    found = project.find_clip(clip_id)
+    if found is None or found[0].kind != VIDEO:
+        raise EditError("Seuls les clips des pistes vidéo peuvent être déplacés dans l'image.")
+    clip = found[1]
+    clip.position_x, clip.position_y = position_x, position_y
+    clip.scale = min(max(scale, MIN_SCALE), MAX_SCALE)
 
 
 def set_fades(project: Project, clip_id: str, fade_in: float, fade_out: float) -> None:

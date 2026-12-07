@@ -31,6 +31,7 @@ def _add_light(frame: np.ndarray, light: np.ndarray) -> np.ndarray:
 @register
 class Blur(FFmpegEffect):
     type_id = "blur"
+    moves_pixels = True
     label = "Flou"
     description = "Adoucit l'image."
     params = (Param("strength", "Intensité", 40, 0, 100, suffix=" %"),)
@@ -112,6 +113,7 @@ class ShootingStar(VideoEffect):
 @register
 class Boing(VideoEffect):
     type_id = "boing"
+    moves_pixels = True
     label = "Boing boing"
     description = "La caméra zoome en montant puis dézoome en redescendant, comme un rebond."
     params = (
@@ -153,6 +155,7 @@ def _polar_grid(size: int) -> tuple[np.ndarray, np.ndarray]:
 @register
 class BlackHole(VideoEffect):
     type_id = "black_hole"
+    moves_pixels = True
     label = "Effet trou noir"
     description = "L'image tourbillonne et est aspirée vers un trou noir au centre."
     params = (

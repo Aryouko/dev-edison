@@ -100,3 +100,27 @@ def test_image_goes_on_a_video_track_can_be_extended_and_is_rendered(project):
     finally:
         sources.close()
     assert frame.mean() > 20
+
+
+def test_transparent_image_is_superimposed_on_the_video(tmp_path, project, video_media):
+    from PIL import Image
+
+    rgba = np.zeros((180, 320, 4), dtype=np.uint8)
+    rgba[:, :160] = (255, 0, 0, 255)  # left half: opaque red, right half: transparent
+    path = tmp_path / "half.png"
+    Image.fromarray(rgba).save(path)
+    image = probe_media(str(path))
+    project.media.append(image)
+    editing.add_media(project, video_media, 0.0)
+    (overlay,) = editing.add_media(project, image, 0.0, project.tracks_of("video")[0].id)  # goes on a new top track
+    sources = MediaSources()
+    try:
+        alone = render_frame(project, 1.0, 320, 180, sources)
+        editing.set_transform(project, overlay.id, 0.75, 0.5, 0.5)  # right half of the output, half size
+        moved = render_frame(project, 1.0, 320, 180, sources)
+    finally:
+        sources.close()
+    assert tuple(alone[90, 40]) == (255, 0, 0)  # opaque part of the image
+    assert tuple(alone[90, 280]) != (255, 0, 0) and alone[90, 280].max() > 0  # the video is seen through
+    assert tuple(moved[90, 200]) == (255, 0, 0)  # the image moved and shrank
+    assert tuple(moved[90, 40]) != (255, 0, 0)

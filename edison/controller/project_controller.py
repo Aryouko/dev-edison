@@ -427,6 +427,10 @@ class ProjectController(QObject):
         """Change the volume of clips."""
         self._edit("Volume", editing.set_volume, set(clip_ids), volume)
 
+    def set_transform(self, clip_id: str, position_x: float, position_y: float, scale: float) -> None:
+        """Move and resize a picture in the render area."""
+        self._edit("Déplacer dans l'image", editing.set_transform, clip_id, position_x, position_y, scale)
+
     def set_fades(self, clip_id: str, fade_in: float, fade_out: float) -> None:
         """Change the fades of a clip."""
         self._edit("Fondu", editing.set_fades, clip_id, fade_in, fade_out)

@@ -19,10 +19,19 @@ def test_audio_goes_to_a_free_track_when_the_first_one_is_busy(project, video_me
     assert len(project.tracks_of(AUDIO)) == 2
 
 
-def test_drop_on_an_occupied_track_is_refused(project, video_media):
-    editing.add_media(project, video_media, 0.0)
-    with pytest.raises(EditError):
-        editing.add_media(project, video_media, 1.0, project.tracks_of(VIDEO)[0].id)
+def test_drop_on_an_occupied_place_goes_on_a_new_track_on_top(project, video_media):
+    first, _ = editing.add_media(project, video_media, 0.0)
+    second, _ = editing.add_media(project, video_media, 1.0, project.tracks_of(VIDEO)[0].id)
+    top, bottom = project.tracks_of(VIDEO)  # the new video track is on top: it is drawn in front
+    assert [c.id for c in top.clips] == [second.id] and [c.id for c in bottom.clips] == [first.id]
+
+
+def test_set_transform_moves_and_resizes_a_picture(project, video_media, audio_media):
+    video, audio = editing.add_media(project, video_media, 0.0)
+    editing.set_transform(project, video.id, 0.25, 0.75, 9.0)
+    assert (video.position_x, video.position_y, video.scale) == (0.25, 0.75, editing.MAX_SCALE)
+    with pytest.raises(EditError):  # a sound has no picture
+        editing.set_transform(project, audio.id, 0.5, 0.5, 1.0)
 
 
 def test_cut_then_merge_restores_the_clip(project, video_media):

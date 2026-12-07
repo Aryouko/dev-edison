@@ -77,6 +77,7 @@ class _Drop:
     media: Media
     start: float
     plan: editing.AddPlan
+    hovered_index: int | None  # track under the mouse (the ghost is drawn there when a new track is needed)
 
 
 class TimelineWidget(QWidget):
@@ -412,8 +413,6 @@ class TimelineWidget(QWidget):
             event.acceptProposedAction()
             if drop.plan.valid:
                 self._controller.add_media_clip(drop.media.id, drop.start, drop.plan.main_track_id)
-            else:
-                self._controller.message.emit("Cet emplacement est déjà occupé par un autre clip.")
         self.update()
 
     def _update_drop(self, event) -> None:
@@ -423,7 +422,7 @@ class TimelineWidget(QWidget):
         start = max(0.0, start + self._snap([start, start + media.duration], ()))
         index = self._track_index_at(position.y())
         hovered = self.project.tracks[index].id if index is not None else None
-        self._drop = _Drop(media, start, editing.plan_add_media(self.project, media, start, hovered))
+        self._drop = _Drop(media, start, editing.plan_add_media(self.project, media, start, hovered), index)
         self.update()
 
     # ============================================================== painting
@@ -487,7 +486,8 @@ class TimelineWidget(QWidget):
                     self._paint_clip(painter, rect, clip, track.kind, True, 0.9, invalid=not drag.valid)
 
     def _paint_clip(self, painter: QPainter, rect: QRectF, clip: Clip, kind: str, selected: bool,
-                    opacity: float = 1.0, invalid: bool = False, in_point: float | None = None) -> None:
+                    opacity: float = 1.0, invalid: bool = False, in_point: float | None = None,
+                    note: str = "") -> None:
         media = self.project.get_media(clip.media_id)
         missing = not clip.is_effect_block and (media is None or clip.media_id in self._controller.missing)
         if missing:
@@ -533,7 +533,7 @@ class TimelineWidget(QWidget):
                 text_rect.setRight(badge_rect.left() - 6)
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
                          painter.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, int(text_rect.width())))
-        details = []
+        details = [note] if note else []
         if missing:
             details.append("Fichier introuvable")
         if kind == AUDIO and abs(clip.volume - 1.0) > 1e-3:
@@ -617,12 +617,16 @@ class TimelineWidget(QWidget):
         if drop is None:
             return
         ghost = Clip("", drop.media.id, drop.start, 0.0, drop.media.duration)
-        for track_id, kind in ((drop.plan.main_track_id, drop.media.track_kind),
-                               (drop.plan.audio_track_id if drop.plan.needs_audio else None, AUDIO)):
-            index = self._track_index(track_id)
-            if index is not None:
+        main_index = self._track_index(drop.plan.main_track_id)
+        note = ""
+        hovered = drop.hovered_index
+        if main_index is None and hovered is not None and self.project.tracks[hovered].kind == drop.media.track_kind:
+            main_index, note = hovered, "sur une nouvelle piste"  # no free place: a new track will be added
+        for index, kind, text in ((main_index, drop.media.track_kind, note),
+                                  (self._track_index(drop.plan.audio_track_id), AUDIO, "")):
+            if index is not None and (kind == drop.media.track_kind or drop.plan.needs_audio):
                 rect = self._clip_rect(index, drop.start, drop.media.duration)
-                self._paint_clip(painter, rect, ghost, kind, True, 0.75, invalid=not drop.plan.valid)
+                self._paint_clip(painter, rect, ghost, kind, True, 0.75, invalid=not drop.plan.valid, note=text)
 
     def _paint_empty_state(self, painter: QPainter, lanes: QRectF) -> None:
         height = min(70.0, lanes.height() * 0.5)
