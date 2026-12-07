@@ -72,3 +72,40 @@ def test_play_works_right_after_opening_a_project(qtbot, window):
     play.click()
     assert window.player.playing
     window.player.pause()
+
+
+def test_picture_is_moved_and_resized_with_the_mouse(qtbot, window):
+    from PySide6.QtCore import QPoint, Qt
+
+    controller = window.controller
+    controller.create_project("Calques")
+    window._show_page(window.editor)
+    window.resize(1400, 900)
+    controller.import_files([str(ASSETS / "sample.mp4")])
+    qtbot.waitUntil(lambda: bool(controller.project.media) and controller.pending_imports == 0, timeout=10000)
+    video = controller.project.media[0]
+    controller.add_media_clip(video.id, 0.0)
+    clip = controller.project.tracks_of("video")[0].clips[0]
+    controller.select_clips([clip.id])
+    window.player.seek(1.0)
+    view = window.editor.preview.view
+    qtbot.waitUntil(lambda: not view._image.isNull(), timeout=5000)
+
+    start = view._frame_of(clip, video).center().toPoint()
+    qtbot.mousePress(view, Qt.MouseButton.LeftButton, pos=start)
+    qtbot.mouseMove(view, start + QPoint(40, 0))
+    qtbot.mouseMove(view, start + QPoint(80, 30))
+    qtbot.mouseRelease(view, Qt.MouseButton.LeftButton, pos=start + QPoint(80, 30))
+    clip = controller.project.find_clip(clip.id)[1]
+    assert clip.position_x > 0.5 and clip.position_y > 0.5
+
+    corner = view._frame_of(clip, video).bottomRight().toPoint()
+    centre = view._frame_of(clip, video).center().toPoint()
+    qtbot.mousePress(view, Qt.MouseButton.LeftButton, pos=corner)
+    qtbot.mouseMove(view, (corner + centre) / 2)
+    qtbot.mouseRelease(view, Qt.MouseButton.LeftButton, pos=(corner + centre) / 2)
+    assert controller.project.find_clip(clip.id)[1].scale == pytest.approx(0.5, abs=0.05)
+
+    qtbot.mouseDClick(view, Qt.MouseButton.LeftButton, pos=view._frame_of(clip, video).center().toPoint())
+    clip = controller.project.find_clip(clip.id)[1]
+    assert (clip.position_x, clip.position_y, clip.scale) == (0.5, 0.5, 1.0)

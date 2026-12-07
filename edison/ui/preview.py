@@ -240,10 +240,10 @@ class PreviewPanel(QWidget):
 
     fullscreen_requested = Signal()
 
-    def __init__(self, controller, player, parent=None):
+    def __init__(self, controller, player, view: VideoView | None = None, parent=None):
         super().__init__(parent)
         self._controller = controller
-        self.view = VideoView()
+        self.view = view or VideoView()  # the editing page gives a view where pictures can be moved
         controls = _Controls(player)
         controls.fullscreen_requested.connect(self.fullscreen_requested)
         layout = QVBoxLayout(self)

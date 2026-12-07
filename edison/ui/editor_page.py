@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushB
 
 from edison.ui.export_panel import ExportPanel
 from edison.ui.import_panel import ImportPanel
+from edison.ui.layer_editor import LayerEditorView
 from edison.ui.preview import PreviewPanel
 from edison.ui.timeline import TimelinePanel
 
@@ -80,7 +81,7 @@ class EditorPage(QWidget):
         self.side_panel.setMinimumWidth(300)
         preview_frame = QFrame()
         preview_frame.setObjectName("Panel")
-        self.preview = PreviewPanel(controller, player)
+        self.preview = PreviewPanel(controller, player, LayerEditorView(controller, player))
         frame_layout = QVBoxLayout(preview_frame)
         frame_layout.setContentsMargins(0, 0, 0, 0)
         frame_layout.addWidget(self.preview)
