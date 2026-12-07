@@ -218,6 +218,7 @@ class _Controls(QWidget):
             fullscreen.clicked.connect(self.fullscreen_requested)
             layout.addWidget(fullscreen)
         player.position_changed.connect(self._update)
+        player.duration_changed.connect(self._update)  # e.g. a project is opened: Play is usable at once
         player.playing_changed.connect(self._update_play_icon)
         self._update_play_icon(False)
         self._update()

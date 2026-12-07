@@ -101,6 +101,7 @@ class Player(QObject):
     playing_changed = Signal(bool)
     frame_ready = Signal(QImage)
     volume_changed = Signal()
+    duration_changed = Signal()  # the played project changed (clips added, project opened...)
 
     def __init__(self, controller, parent=None):
         super().__init__(parent)
@@ -297,6 +298,7 @@ class Player(QObject):
             self.seek(self.duration)
         else:
             self._worker.request(self._position)
+        self.duration_changed.emit()
 
     def _on_project_opened(self) -> None:
         self.pause()
@@ -308,6 +310,7 @@ class Player(QObject):
         self._snapshot = self._preview = self._current = None
         self._worker.set_project(None)
         self._position = 0.0
+        self.duration_changed.emit()
 
     def _on_frame_ready(self, _position: float, image: QImage) -> None:
         self.frame_ready.emit(image)

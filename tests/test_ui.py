@@ -51,3 +51,24 @@ def test_refused_format_is_reported(qtbot, window, tmp_path, monkeypatch):
     window.controller.import_files([str(fake)])
     assert "document.pdf" in shown[0]
     assert "mp4" in shown[0]  # the message lists the accepted formats
+
+
+def test_play_works_right_after_opening_a_project(qtbot, window):
+    """Regression: Play had to be preceded by a move of the cursor after opening a project."""
+    from PySide6.QtWidgets import QToolButton
+
+    controller = window.controller
+    controller.create_project("Lecture")
+    controller.import_files([str(ASSETS / "sample.mp4")])
+    qtbot.waitUntil(lambda: bool(controller.project.media) and controller.pending_imports == 0, timeout=10000)
+    controller.add_media_clip(controller.project.media[0].id, 0.0)
+    controller.save()
+    path = controller.path
+    controller.close_project()
+
+    window.open_project(str(path))
+    play = next(b for b in window.editor.preview.findChildren(QToolButton) if b.objectName() == "PlayButton")
+    assert play.isEnabled()
+    play.click()
+    assert window.player.playing
+    window.player.pause()
