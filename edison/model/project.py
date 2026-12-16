@@ -88,15 +88,43 @@ class EffectInstance:
         Identifier of the effect plugin (see :mod:`edison.effects`).
     params : dict
         Values of the effect parameters.
+    keyframes : dict
+        Animated parameters: ``{name: [(time, value), ...]}`` sorted by time. The times are
+        those of the source media (like ``Clip.in_point``), so the animation stays on the
+        same pictures when the clip is moved, trimmed, cut or merged.
     """
 
     id: str
     type: str
     params: dict = field(default_factory=dict)
+    keyframes: dict = field(default_factory=dict)
 
     def copy(self) -> EffectInstance:
         """Independent copy with a new identifier."""
-        return EffectInstance(new_id(), self.type, dict(self.params))
+        return EffectInstance(new_id(), self.type, dict(self.params), shifted_keyframes(self.keyframes, 0.0))
+
+    def params_at(self, source_time: float) -> dict:
+        """Values of the parameters at a time of the source, with the animated ones computed."""
+        if not self.keyframes:
+            return self.params
+        animated = {name: value_at(points, source_time) for name, points in self.keyframes.items() if points}
+        return {**self.params, **animated}
+
+
+def value_at(points: list, time: float) -> float:
+    """Value of an animated parameter: straight line between two keyframes, constant before and after."""
+    if time <= points[0][0]:
+        return points[0][1]
+    for (start, first), (end, second) in zip(points, points[1:]):
+        if time < end:
+            return first + (second - first) * (time - start) / (end - start)
+    return points[-1][1]
+
+
+def shifted_keyframes(keyframes: dict, offset: float) -> dict:
+    """Copy of keyframes with ``offset`` added to their times, sorted (parameters without keyframe are removed)."""
+    return {name: sorted((float(time) + offset, float(value)) for time, value in points)
+            for name, points in keyframes.items() if points}
 
 
 @dataclass(frozen=True)
@@ -352,7 +380,11 @@ def _build(cls, data: dict):
 def _clip_from_dict(data: dict) -> Clip:
     clip = _build(Clip, data)
     clip.text = _build(TextContent, data["text"]) if data.get("text") else None
-    clip.effects = [_build(EffectInstance, {**e, "params": dict(e.get("params", {}))}) for e in data.get("effects", [])]
+    clip.effects = [
+        _build(EffectInstance, {**e, "params": dict(e.get("params", {})),
+                                "keyframes": shifted_keyframes(e.get("keyframes") or {}, 0.0)})
+        for e in data.get("effects", [])
+    ]
     return clip
 
 
@@ -405,5 +437,5 @@ def load_project(path: str | Path) -> Project:
     data = read_project_file(path)
     try:
         return Project.from_dict(data)
-    except (KeyError, TypeError) as error:
+    except (KeyError, TypeError, ValueError, AttributeError) as error:
         raise ProjectFileError("Le fichier projet est incomplet ou corrompu.") from error

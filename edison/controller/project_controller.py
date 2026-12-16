@@ -528,19 +528,19 @@ class ProjectController(QObject):
         self._edit("Modifier le texte", editing.set_text, clip_id, text)
 
     # -------------------------------------------------------------- effects
-    def add_effect(self, clip_ids, effect_type: str, params: dict) -> None:
+    def add_effect(self, clip_ids, effect_type: str, params: dict, keyframes: dict | None = None) -> None:
         """Apply an effect to clips."""
-        self._edit("Ajouter un effet", editing.add_effect, set(clip_ids), effect_type, params)
+        self._edit("Ajouter un effet", editing.add_effect, set(clip_ids), effect_type, params, keyframes)
 
-    def add_effect_block(self, start: float, effect_type: str, params: dict) -> None:
+    def add_effect_block(self, start: float, effect_type: str, params: dict, keyframes: dict | None = None) -> None:
         """Place an effect block on an effect track (the effect applies to the whole picture)."""
-        block = self._edit("Ajouter un effet", editing.add_effect_block, start, effect_type, params)
+        block = self._edit("Ajouter un effet", editing.add_effect_block, start, effect_type, params, keyframes)
         if block is not None:
             self.select_clips([block.id])
 
-    def update_effect(self, clip_id: str, effect_id: str, params: dict) -> None:
+    def update_effect(self, clip_id: str, effect_id: str, params: dict, keyframes: dict | None = None) -> None:
         """Change the settings of an applied effect."""
-        self._edit("Modifier l'effet", editing.update_effect, clip_id, effect_id, params)
+        self._edit("Modifier l'effet", editing.update_effect, clip_id, effect_id, params, keyframes)
 
     def remove_effect(self, clip_id: str, effect_id: str) -> None:
         """Remove an applied effect."""
