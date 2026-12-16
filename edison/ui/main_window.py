@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QMainWindow, QM
 from edison.config import APP_NAME, ASSETS_DIR, PROJECT_EXTENSION, projects_dir
 from edison.controller.player import Player
 from edison.controller.project_controller import ProjectController
-from edison.controller.recent import delete_project, recent_projects
+from edison.controller.recent import delete_project, find_backup, recent_projects, remove_backup
 from edison.model.project import ProjectFileError
 from edison.ui import icons, messages, theme
 from edison.ui.dialogs import NameDialog
@@ -229,8 +229,16 @@ class MainWindow(QMainWindow):
             path, _ = QFileDialog.getOpenFileName(self, "Ouvrir un projet", str(projects_dir()), PROJECT_FILTER)
             if not path:
                 return
+        recover = False
+        if find_backup(path) is not None:
+            answer = messages.ask_recovery(self, Path(path).stem)
+            if answer == messages.CANCEL:
+                return
+            recover = answer == messages.RECOVER
+            if not recover:
+                remove_backup(path)
         try:
-            self.controller.open_project(path)
+            self.controller.open_project(path, recover)
         except ProjectFileError as error:
             messages.warning(self, "Ouverture impossible", str(error))
             return

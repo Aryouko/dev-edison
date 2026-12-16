@@ -586,3 +586,45 @@ def test_delete_key_removes_the_selected_media(qtbot, window):
     controller.undo_stack.undo()
     controller.undo_stack.undo()
     assert len(controller.project.media) == 2
+
+
+def test_work_is_recovered_after_a_crash(qtbot, window, monkeypatch):
+    from edison.controller.recent import find_backup
+    from edison.model.project import TextContent
+
+    controller = window.controller
+    controller.create_project("Panne")
+    path = controller.path
+    controller.back_up()
+    assert find_backup(path) is None  # nothing to save
+    controller.add_text(0.0, TextContent("Précieux"))
+    saved = path.read_text(encoding="utf-8")
+    controller.back_up()
+    assert path.read_text(encoding="utf-8") == saved and controller.is_dirty
+    backup = find_backup(path)
+    content = backup.read_bytes()
+
+    controller.save()
+    assert find_backup(path) is None  # not needed any more
+    controller.undo_stack.undo()
+    controller.back_up()
+    controller.close_project()
+    assert find_backup(path) is None  # closed normally
+    path.write_text(saved, encoding="utf-8")
+
+    def crash_then_answer(answer):
+        controller.close_project()
+        backup.write_bytes(content)  # what a crash leaves
+        monkeypatch.setattr(messages, "ask_recovery", lambda *_args: answer)
+        window.open_project(str(path))
+
+    crash_then_answer(messages.CANCEL)
+    assert controller.project is None and find_backup(path) is not None
+    crash_then_answer(messages.RECOVER)
+    assert controller.path == path and controller.is_dirty
+    assert [clip.text.content for _, clip in controller.project.iter_clips()] == ["Précieux"]
+    assert find_backup(path) is not None  # kept until the project is saved
+    crash_then_answer(messages.DISCARD)
+    assert controller.project.duration == 0 and not controller.is_dirty and find_backup(path) is None
+    backup.write_text("{", encoding="utf-8")  # unreadable: ignored
+    assert find_backup(path) is None

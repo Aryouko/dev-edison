@@ -14,11 +14,11 @@ from datetime import datetime
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QBuffer, QIODevice, QObject, QRunnable, QThreadPool, Signal
+from PySide6.QtCore import QBuffer, QIODevice, QObject, QRunnable, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QImage, QUndoCommand, QUndoStack
 
 from edison.config import WAVEFORM_RATE
-from edison.controller.recent import add_recent_project, unique_project_path
+from edison.controller.recent import add_recent_project, backup_path, find_backup, remove_backup, unique_project_path
 from edison.media.audio import AudioStore, waveform_peaks
 from edison.media.probe import UnsupportedMediaError, is_supported, probe_media, video_thumbnail
 from edison.media.storyboard import Storyboard, build_storyboard
@@ -31,6 +31,7 @@ from edison.utils import fit_size
 
 logger = logging.getLogger(__name__)
 
+BACKUP_INTERVAL_MS = 60_000
 THUMBNAIL_BINS = 120  # waveform drawn on the library tile of an audio file
 
 
@@ -179,6 +180,9 @@ class ProjectController(QObject):
         self._readings: dict[_ImportTask, object] = {}  # recordings being read, and what to call then
         self._generation = 0  # results of imports started for a previous project are ignored
         self._errors: list[tuple[str, str]] = []
+        self._backup_timer = QTimer(self, interval=BACKUP_INTERVAL_MS)
+        self._backup_timer.timeout.connect(self.back_up)
+        self._backup_timer.start()
 
     # ================================================================ state
     @property
@@ -201,17 +205,19 @@ class ProjectController(QObject):
         self._open(Project.create(name.strip()), unique_project_path(name))
         self.save()
 
-    def open_project(self, path: str | Path) -> None:
-        """Open a ``.edison`` file.
+    def open_project(self, path: str | Path, recover: bool = False) -> None:
+        """Open a ``.edison`` file; with ``recover``, its content is the one of its automatic backup.
 
         Raises
         ------
         ProjectFileError
             If the file is not a valid project.
         """
-        project = load_project(path)
+        project = load_project(find_backup(path) or path if recover else path)
         self._open(project, Path(path))
-        self.last_saved = datetime.fromtimestamp(Path(path).stat().st_mtime)
+        if Path(path).exists():
+            self.last_saved = datetime.fromtimestamp(Path(path).stat().st_mtime)
+        self._extra_dirty = recover  # the recovered changes are not in the file of the project yet
         self.dirty_changed.emit()
         missing = [media.name for media in project.media if media.id in self.missing]
         if missing:
@@ -235,6 +241,7 @@ class ProjectController(QObject):
         """Close the current project (without saving)."""
         if self.project is None:
             return
+        remove_backup(self.path)  # closed normally: nothing to recover
         self._generation += 1
         self.project = self.path = self.last_saved = None
         self.undo_stack.clear()
@@ -261,12 +268,21 @@ class ProjectController(QObject):
         """
         target = Path(path) if path else self.path
         save_project(self.project, target, thumbnail=self._thumbnail())
+        remove_backup(self.path)
         self.path = target
         self.last_saved = datetime.now()
         self._extra_dirty = False
         self.undo_stack.setClean()
         add_recent_project(target)
         self.dirty_changed.emit()
+
+    def back_up(self) -> None:
+        """Write the unsaved changes to a backup, without touching the file of the project."""
+        if self.is_dirty:
+            try:
+                save_project(self.project, backup_path(self.path))
+            except OSError:  # tried again at the next interval
+                logger.warning("Automatic backup failed", exc_info=True)
 
     def rename(self, name: str) -> None:
         """Rename the project."""
