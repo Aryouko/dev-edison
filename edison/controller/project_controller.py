@@ -559,6 +559,10 @@ class ProjectController(QObject):
         """Change the volume of clips."""
         self._edit("Volume", editing.set_volume, set(clip_ids), volume)
 
+    def set_speed(self, clip_ids, speed: float) -> None:
+        """Change the speed of clips."""
+        self._edit("Vitesse", editing.set_speed, set(clip_ids), speed)
+
     def set_transform(self, clip_id: str, position_x: float, position_y: float, scale: float,
                       rotation: float | None = None) -> None:
         """Move, resize and rotate a picture in the render area."""

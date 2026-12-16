@@ -20,13 +20,13 @@ from edison.config import ASSETS_DIR, WAVEFORM_RATE
 from edison.effects import get_effect
 from edison.effects.audio import FADE
 from edison.model import editing
-from edison.model.project import (AUDIO, EFFECT, IMAGE, TEXT, VIDEO, Clip, EffectInstance, Media, Track,
-                                  shifted_keyframes)
+from edison.model.project import (AUDIO, EFFECT, IMAGE, TEXT, VIDEO, Clip, EffectInstance, Media, Track)
 from edison.render.renderer import gain_envelope
 from edison.ui import icons, theme
 from edison.ui.effects_panel import EffectsPanel
 from edison.ui.import_panel import MEDIA_MIME
 from edison.ui.painting import draw_cover, draw_pixmap, rounded, to_qimage
+from edison.ui.speed_panel import SpeedPanel
 from edison.ui.text_panel import TextPanel
 from edison.ui.volume_panel import VolumePanel
 from edison.utils import format_time
@@ -537,7 +537,8 @@ class TimelineWidget(QWidget):
                 start, duration, in_point = clip.start, clip.duration, clip.in_point
                 if clip.id in trimmed_ids:
                     if drag.edge == "start":
-                        start, duration, in_point = start + drag.delta, duration - drag.delta, in_point + drag.delta
+                        start, duration = start + drag.delta, duration - drag.delta
+                        in_point += drag.delta * clip.speed
                     else:
                         duration += drag.delta
                 is_moving = moving and clip.id in drag.clip_ids
@@ -582,7 +583,7 @@ class TimelineWidget(QWidget):
         if kind == AUDIO:
             self._paint_waveform(painter, body, clip, clip.in_point if in_point is None else in_point)
         elif kind == VIDEO and media is not None and not missing:
-            self._paint_film(painter, body, media, clip.in_point if in_point is None else in_point, color)
+            self._paint_film(painter, body, media, clip.in_point if in_point is None else in_point, color, clip.speed)
         self._paint_fades(painter, body, clip)
         self._paint_effect_keyframes(painter, body, clip, clip.in_point if in_point is None else in_point)
         # Texts
@@ -616,6 +617,8 @@ class TimelineWidget(QWidget):
         details = [note] if note else []
         if missing:
             details.append("Fichier introuvable")
+        if clip.speed != 1:
+            details.append(f"{clip.speed:g}x".replace(".", ","))
         if kind == AUDIO and abs(clip.volume - 1.0) > 1e-3:
             details.append(f"Volume {clip.volume * 100:.0f} %")
         if clip.link_id and self.project.linked_clips(clip):
@@ -652,7 +655,8 @@ class TimelineWidget(QWidget):
             self._film[media.id] = [QPixmap.fromImage(to_qimage(picture)) for picture in pictures]
         return self._film[media.id]
 
-    def _paint_film(self, painter: QPainter, body: QRectF, media: Media, in_point: float, color: str) -> None:
+    def _paint_film(self, painter: QPainter, body: QRectF, media: Media, in_point: float, color: str,
+                    speed: float = 1.0) -> None:
         """Draw the pictures of the video along the clip, then a diamond on each key frame."""
         pixmaps = self._film_pixmaps(media)
         if not pixmaps:
@@ -662,7 +666,7 @@ class TimelineWidget(QWidget):
         tile = max(12.0, body.height() * pixmaps[0].width() / max(1, pixmaps[0].height()))
         x = body.left() + max(0, math.floor((left - body.left()) / tile)) * tile  # first visible picture
         while x < right:
-            time = in_point + (min(x + tile / 2, body.right()) - body.left()) / self._zoom
+            time = in_point + (min(x + tile / 2, body.right()) - body.left()) / self._zoom * speed
             index = storyboard.index_at(time) if storyboard is not None else 0
             draw_cover(painter, QRectF(x, body.top(), tile, body.height()), pixmaps[index])
             x += tile
@@ -675,13 +679,13 @@ class TimelineWidget(QWidget):
         painter.setPen(QPen(QColor(theme.INK), 1))
         painter.setBrush(QColor(theme.ACCENT))
         y = body.bottom() - 6
-        first_time, last_time = (in_point + (edge - body.left()) / self._zoom for edge in (left, right))
+        first_time, last_time = (in_point + (edge - body.left()) / self._zoom * speed for edge in (left, right))
         first, stop = np.searchsorted(storyboard.keyframes, (first_time - 1e-6, last_time))
         times = storyboard.keyframes[first:stop]
         # One mark per group of close key frames; the groups do not depend on the scrolling
-        _, kept = np.unique((times * self._zoom / KEYFRAME_SPACING).astype(int), return_index=True)
+        _, kept = np.unique((times / speed * self._zoom / KEYFRAME_SPACING).astype(int), return_index=True)
         for time in times[kept]:
-            x = body.left() + (time - in_point) * self._zoom
+            x = body.left() + (time - in_point) / speed * self._zoom
             painter.drawPolygon(QPolygonF([QPointF(x, y - 4), QPointF(x + 4, y), QPointF(x, y + 4),
                                            QPointF(x - 4, y)]))
 
@@ -692,7 +696,7 @@ class TimelineWidget(QWidget):
         painter.setBrush(QColor(theme.CREAM))
         y = body.bottom() - 17
         for time in times:
-            x = body.left() + (time - in_point) * self._zoom
+            x = body.left() + (time - in_point) / clip.speed * self._zoom
             painter.drawPolygon(QPolygonF([QPointF(x, y - 5), QPointF(x + 5, y), QPointF(x, y + 5), QPointF(x - 5, y)]))
 
     def _paint_waveform(self, painter: QPainter, body: QRectF, clip: Clip, in_point: float) -> None:
@@ -704,8 +708,8 @@ class TimelineWidget(QWidget):
             return
         # Time (from the clip start) of the edges of each visible pixel column
         offsets = (np.arange(columns + 1) + left - body.left()) / self._zoom
-        positions = (in_point + offsets) * WAVEFORM_RATE
-        if WAVEFORM_RATE >= self._zoom:  # several values per pixel: keep the loudest one
+        positions = (in_point + offsets * clip.speed) * WAVEFORM_RATE
+        if WAVEFORM_RATE * clip.speed >= self._zoom:  # several values per pixel: keep the loudest one
             edges = np.clip(positions.astype(int), 0, len(peaks) - 1)
             values = np.maximum.reduceat(peaks, edges[:-1])
         else:
@@ -1037,7 +1041,7 @@ class TimelinePanel(QWidget):
         """Settings of the effects of a clip, ``{type: (values, keyframes counted from its start)}``."""
         applied = {}
         for effect in clip.effects:
-            applied.setdefault(effect.type, (effect.params, shifted_keyframes(effect.keyframes, -clip.in_point)))
+            applied.setdefault(effect.type, (effect.params, clip.from_source(effect.keyframes)))
         if clip.fade_in or clip.fade_out:
             applied[FADE] = ({"fade_in": clip.fade_in, "fade_out": clip.fade_out}, {})
         return applied
@@ -1069,7 +1073,7 @@ class TimelinePanel(QWidget):
             commit=lambda _effect, params, keyframes: self._controller.update_effect(clip_id, effect_id, params,
                                                                                      keyframes),
             span=(clip.start, clip.duration), effect_type=effect.type, edit_mode=True,
-            applied={effect.type: (effect.params, shifted_keyframes(effect.keyframes, -clip.in_point))}))
+            applied={effect.type: (effect.params, clip.from_source(effect.keyframes))}))
 
     def _on_clip_double_clicked(self, clip_id: str) -> None:
         found = self._controller.project.find_clip(clip_id)
@@ -1102,6 +1106,7 @@ class TimelinePanel(QWidget):
             menu.addAction(icons.icon("sparkles", size=16), "Effet…", lambda: self._add_effect_to_clips(clips, VIDEO))
             self._add_applied_effects_menu(menu, clip)
             self._add_rotation_menu(menu, clips)
+            self._add_speed_action(menu, clip, selection)
             menu.addAction(icons.icon("copy", size=16), "Dupliquer", lambda: self._controller.duplicate_clips(selection))
         else:
             clips = self._clips_of((AUDIO,), selection) or [clip]
@@ -1110,6 +1115,7 @@ class TimelinePanel(QWidget):
             self._add_applied_effects_menu(menu, clip)
             menu.addAction(icons.icon("fade", size=16), "Fondu entrant / sortant…",
                            lambda: self._add_effect_to_clips([clip], AUDIO, FADE))
+            self._add_speed_action(menu, clip, selection)
         menu.addSeparator()
         menu.addAction(icons.icon("trash", size=16), "Supprimer", self._controller.delete_selection)
         menu.exec(position)
@@ -1137,6 +1143,19 @@ class TimelinePanel(QWidget):
         submenu.addSeparator()
         reset = submenu.addAction("Remettre droit", lambda: self._controller.reset_rotation(clip_ids))
         reset.setEnabled(any(clip.rotation for clip in clips))
+
+    def _add_speed_action(self, menu: QMenu, clip: Clip, selection: set) -> None:
+        if editing.has_speed(self._controller.project, clip):
+            menu.addAction(icons.icon("speed", size=16), "Vitesse…", lambda: self._edit_speed(clip, selection))
+
+    def _edit_speed(self, clip: Clip, selection: set) -> None:
+        project = self._controller.project
+        clips = [c for _, c in project.iter_clips() if c.id in selection and editing.has_speed(project, c)] or [clip]
+        clip_ids = {c.id for c in clips}
+        self._show_playhead_in([clip])
+        self.tool_opened.emit(SpeedPanel(
+            self._player, project, self._part(clips), clip.speed, clip_ids,
+            commit=lambda speed: self._controller.set_speed(clip_ids, speed)))
 
     def _edit_volume(self, clip: Clip, selection: set) -> None:
         clips = self._clips_of((AUDIO,), selection) or [clip]

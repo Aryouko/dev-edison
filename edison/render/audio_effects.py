@@ -1,4 +1,4 @@
-"""Cache of the sound of clips with audio effects.
+"""Cache of the sound of clips with audio effects or another speed.
 
 A reverberation or an echo depends on what came before, so it cannot be
 computed block by block in the audio callback. The whole sound of the clip
@@ -10,6 +10,7 @@ import threading
 from collections import OrderedDict
 
 import numpy as np
+import pedalboard
 
 from edison.config import SAMPLE_RATE
 from edison.effects import AUDIO, get_effect
@@ -25,6 +26,11 @@ def audio_effects(clip: Clip) -> list:
         if plugin is not None and plugin.kind == AUDIO:
             result.append((plugin, plugin.values(effect.params)))
     return result
+
+
+def is_processed(clip: Clip) -> bool:
+    """Return True if the sound of a clip is not simply the one of its file."""
+    return clip.speed != 1 or bool(audio_effects(clip))
 
 
 class AudioEffectCache:
@@ -46,7 +52,7 @@ class AudioEffectCache:
     @staticmethod
     def _key(clip: Clip) -> tuple:
         effects = tuple((e.type, json.dumps(e.params, sort_keys=True)) for e in clip.effects)
-        return clip.media_id, round(clip.in_point, 4), round(clip.duration, 4), effects
+        return clip.media_id, round(clip.in_point, 4), round(clip.duration, 4), clip.speed, effects
 
     def get(self, clip: Clip, compute: bool = False) -> np.ndarray | None:
         """Return the processed sound of a clip.
@@ -79,9 +85,9 @@ class AudioEffectCache:
         return result
 
     def prepare(self, project: Project) -> None:
-        """Compute the sound of every clip with audio effects (blocking)."""
-        for _, clip in project.iter_clips():
-            if audio_effects(clip):
+        """Compute the sound of every clip which needs it (blocking)."""
+        for track, clip in project.iter_clips():
+            if track.kind == AUDIO and is_processed(clip):
                 self.get(clip, compute=True)
 
     def clear(self) -> None:
@@ -95,7 +101,9 @@ class AudioEffectCache:
             return None
         start = int(round(clip.in_point * SAMPLE_RATE))
         count = int(round(clip.duration * SAMPLE_RATE))
-        samples = np.array(source[start:start + count], dtype=np.float32)
+        samples = np.array(source[start:start + round(count * clip.speed)], dtype=np.float32)
+        if clip.speed != 1 and len(samples):  # changes the length but not the pitch
+            samples = pedalboard.time_stretch(samples.T.copy(), SAMPLE_RATE, stretch_factor=clip.speed).T[:count]
         for plugin, values in audio_effects(clip):
             samples = plugin.process(samples, values, SAMPLE_RATE)
         return np.clip(samples, -1.0, 1.0).astype(np.float32)

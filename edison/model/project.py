@@ -121,9 +121,10 @@ def value_at(points: list, time: float) -> float:
     return points[-1][1]
 
 
-def shifted_keyframes(keyframes: dict, offset: float) -> dict:
-    """Copy of keyframes with ``offset`` added to their times, sorted (parameters without keyframe are removed)."""
-    return {name: sorted((float(time) + offset, float(value)) for time, value in points)
+def shifted_keyframes(keyframes: dict, offset: float, factor: float = 1.0) -> dict:
+    """Copy of keyframes whose times become ``time * factor + offset``, sorted (parameters without keyframe
+    are removed)."""
+    return {name: sorted((float(time) * factor + offset, float(value)) for time, value in points)
             for name, points in keyframes.items() if points}
 
 
@@ -171,7 +172,9 @@ class Clip:
     in_point : float
         Position in the source media where the clip begins, in seconds.
     duration : float
-        Length of the clip, in seconds.
+        Length of the clip on the timeline, in seconds.
+    speed : float
+        Playback speed: 2.0 reads two seconds of the media per second of the timeline.
     volume : float
         Gain applied to the audio (1.0 = 100 %).
     fade_in, fade_out : float
@@ -208,6 +211,7 @@ class Clip:
     scale: float = 1.0
     rotation: float = 0.0
     text: TextContent | None = None
+    speed: float = 1.0
 
     @property
     def is_effect_block(self) -> bool:
@@ -222,7 +226,19 @@ class Clip:
     @property
     def source_end(self) -> float:
         """Position in the source media where the clip ends."""
-        return self.in_point + self.duration
+        return self.source_time(self.end)
+
+    def source_time(self, time: float) -> float:
+        """Position in the source media of a timeline position."""
+        return self.in_point + (time - self.start) * self.speed
+
+    def to_source(self, keyframes: dict) -> dict:
+        """Keyframes counted from the beginning of the clip on the timeline -> source times."""
+        return shifted_keyframes(keyframes, self.in_point, self.speed)
+
+    def from_source(self, keyframes: dict) -> dict:
+        """Inverse of :meth:`to_source`."""
+        return shifted_keyframes(keyframes, -self.in_point / self.speed, 1 / self.speed)
 
     def contains(self, time: float) -> bool:
         """Return True if the clip is visible/audible at ``time``."""

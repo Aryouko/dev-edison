@@ -18,7 +18,7 @@ from edison.media.image import load_image
 from edison.media.video_decoder import VideoDecoder
 from edison.effects import get_effect
 from edison.model.project import AUDIO, EFFECT, IMAGE, TEXT, VIDEO, Clip, Media, Project
-from edison.render.audio_effects import AudioEffectCache, audio_effects
+from edison.render.audio_effects import AudioEffectCache, is_processed
 from edison.render.text import text_picture, text_size
 from edison.utils import fit_size
 
@@ -164,7 +164,7 @@ def render_frame(project: Project, time: float, width: int, height: int, sources
         if clip.text is not None:
             picture = text_picture(clip.text, picture_width, picture_height)
         else:
-            picture = sources.picture(media, clip.in_point + time - clip.start, picture_width, picture_height)
+            picture = sources.picture(media, clip.source_time(time), picture_width, picture_height)
         if picture is not None:
             picture = apply_video_effects(picture, clip, time)
             if clip.rotation:
@@ -243,7 +243,7 @@ def apply_video_effects(picture: np.ndarray, clip: Clip, time: float) -> np.ndar
         if plugin is None or plugin.kind != VIDEO:
             continue
         local_time = time - clip.start
-        values = plugin.values(effect.params_at(clip.in_point + local_time))
+        values = plugin.values(effect.params_at(clip.source_time(time)))
         try:
             colors = plugin.apply(colors, local_time, values, clip.duration)
             if alpha is not None and plugin.moves_pixels:
@@ -269,10 +269,11 @@ def mix_audio(project: Project, start: int, count: int, store: AudioStore,
     store : AudioStore
         Decoded audio of the media.
     effects : AudioEffectCache, optional
-        Processed sound of the clips with audio effects.
+        Processed sound of the clips with audio effects or another speed.
     compute : bool
         Compute the processed sound when missing (export). During playback, a clip
-        whose processing is not finished yet is played without its effects.
+        whose processing is not finished yet is played without its effects (or is silent if its
+        speed is changed).
 
     Returns
     -------
@@ -290,7 +291,9 @@ def mix_audio(project: Project, start: int, count: int, store: AudioStore,
             if samples is None:
                 continue
             source_first = int(round(clip.in_point * SAMPLE_RATE)) + first - clip_start
-            processed = effects.get(clip, compute) if effects is not None and audio_effects(clip) else None
+            processed = effects.get(clip, compute) if effects is not None and is_processed(clip) else None
+            if processed is None and clip.speed != 1:
+                continue  # silent until it is ready: at the wrong speed, it would not match the picture
             if processed is not None:  # the processed sound starts at the beginning of the clip
                 samples, source_first = processed, first - clip_start
             chunk = np.asarray(samples[source_first:source_first + last - first])
