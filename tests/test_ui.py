@@ -278,7 +278,7 @@ def test_undo_keeps_the_size_given_by_the_first_video(qtbot, window):
 
 def _choose(tool, name):
     """Click on an effect of the list."""
-    item = next(tool._list.item(i) for i in range(tool._list.count()) if tool._list.item(i).text() == name)
+    item = next(tool._list.item(i) for i in range(tool._list.count()) if tool._list.item(i).text().startswith(name))
     tool._list.itemClicked.emit(item)
 
 
@@ -431,3 +431,70 @@ def test_volume_is_heard_before_being_applied(qtbot, window):
     assert controller.project.find_clip(clip_id)[1].volume == 1.0
     side.tool.confirm_button.click()
     assert controller.project.find_clip(clip_id)[1].volume == 0.3
+
+
+def test_choosing_an_applied_effect_modifies_it(qtbot, window):
+    controller, side, panel = window.controller, window.editor.side_panel, window.editor.timeline_panel
+    controller.create_project("Doublon")
+    window._show_page(window.editor)
+    image = _import(qtbot, controller, "image.png")
+    controller.add_media_clip(image.id, 0.0)
+    clip_id = next(iter(controller.selected_clips))
+    controller.add_effect({clip_id}, "blur", {"strength": 70}, {"strength": [(0, 10), (2, 70)]})
+    panel.open_effects()
+    _choose(side.tool, "Flou")
+    assert side.tool._keyframes == {"strength": [(0, 10), (2, 70)]}  # its settings, not the default ones
+    side.tool._show_list()
+    _choose(side.tool, "Saturation")
+    assert side.tool._keyframes == {}
+    _choose(side.tool, "Flou")
+    side.tool._go_to(2.0)
+    side.tool._editors["strength"]._slider.setValue(30)
+    side.tool.confirm_button.click()
+    (effect,) = controller.project.find_clip(clip_id)[1].effects
+    assert effect.keyframes == {"strength": [(0, 10), (2, 30)]}
+
+
+def test_preview_only_plays_the_selected_clip(qtbot, window):
+    controller, player = window.controller, window.player
+    side, panel = window.editor.side_panel, window.editor.timeline_panel
+    controller.create_project("Lecture")
+    window._show_page(window.editor)
+    video = _import(qtbot, controller, "sample.mp4")
+    for start in (0.0, 2.0, 4.0):
+        controller.add_media_clip(video.id, start)
+    middle = controller.project.tracks_of("video")[0].clips[1]
+    controller.select_clips([middle.id])
+    panel.open_effects()
+    _choose(side.tool, "Flou")
+    player.seek(middle.end - 0.2)
+    side.tool._play_button.click()
+    qtbot.waitUntil(lambda: not player.playing, timeout=3000)
+    assert middle.end - 0.05 < player.position < middle.end  # on its last picture
+
+    side.tool._play_button.click()  # at the end: starts again
+    assert player.playing and middle.start <= player.position < middle.start + 0.1
+    side.tool._play_button.click()
+    player.seek(middle.start + 1.0)
+    side.tool._play_button.click()  # in the middle: goes on
+    assert player.position == pytest.approx(middle.start + 1.0, abs=0.1)
+    side.tool._play_button.click()
+    player.seek(5.0)
+    side.tool._play_button.click()  # outside: goes back to the clip
+    assert player.position < middle.start + 0.1
+    side.tool.reject()
+    assert not player.playing
+
+    last = controller.project.tracks_of("video")[0].clips[2]
+    controller.select_clips([last.id])
+    panel.open_effects()
+    player.seek(last.end - 0.1)
+    side.tool._play_button.click()
+    qtbot.waitUntil(lambda: not player.playing, timeout=3000)
+    assert last.contains(player.position)  # its last picture, not the black one after the montage
+    side.tool.reject()
+
+    player.seek(middle.end - 0.1)
+    player.play()  # without settings, the whole montage is played
+    qtbot.waitUntil(lambda: player.position > middle.end + 0.1, timeout=3000)
+    player.pause()

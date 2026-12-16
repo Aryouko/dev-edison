@@ -912,7 +912,7 @@ class TimelinePanel(QWidget):
         start = self._player.position
         self._player.pause()
         self.tool_opened.emit(TextPanel(
-            self._player, self._controller.project,
+            self._player, self._controller.project, (start, start + editing.DEFAULT_TEXT_DURATION),
             preview=lambda project, text: editing.add_text(project, start, text),
             commit=lambda text: self._controller.add_text(start, text)))
 
@@ -921,7 +921,7 @@ class TimelinePanel(QWidget):
         self._player.pause()
         self._show_playhead_in([clip])
         self.tool_opened.emit(TextPanel(
-            self._player, self._controller.project,
+            self._player, self._controller.project, (clip.start, clip.end),
             preview=lambda project, text: editing.set_text(project, clip_id, text),
             commit=lambda text: self._controller.set_text(clip_id, text), text=clip.text))
 
@@ -959,17 +959,29 @@ class TimelinePanel(QWidget):
 
     def _add_effect_to_clips(self, clips: list[Clip], kind: str, effect_type: str | None = None) -> None:
         clip_ids = {clip.id for clip in clips}
-        values = None
-        if effect_type == FADE:
-            values = {"fade_in": clips[0].fade_in, "fade_out": clips[0].fade_out}
         self._show_playhead_in(clips)
         shown = next(clip for clip in clips if clip.contains(self._player.position))
         self.tool_opened.emit(EffectsPanel(
-            self._player, self._controller.project, kind, self._subject(clips),
+            self._player, self._controller.project, self._part(clips), kind, self._subject(clips),
             preview=lambda project, effect, params, keyframes: editing.add_effect(project, clip_ids, effect, params,
                                                                                   keyframes),
             commit=lambda effect, params, keyframes: self._controller.add_effect(clip_ids, effect, params, keyframes),
-            span=(shown.start, shown.duration), effect_type=effect_type, values=values))
+            span=(shown.start, shown.duration), effect_type=effect_type, applied=self._applied_effects(shown)))
+
+    @staticmethod
+    def _part(clips: list[Clip]) -> tuple[float, float]:
+        """Part of the timeline covered by clips: the one played while their settings are open."""
+        return min(clip.start for clip in clips), max(clip.end for clip in clips)
+
+    @staticmethod
+    def _applied_effects(clip: Clip) -> dict:
+        """Settings of the effects of a clip, ``{type: (values, keyframes counted from its start)}``."""
+        applied = {}
+        for effect in clip.effects:
+            applied.setdefault(effect.type, (effect.params, shifted_keyframes(effect.keyframes, -clip.in_point)))
+        if clip.fade_in or clip.fade_out:
+            applied[FADE] = ({"fade_in": clip.fade_in, "fade_out": clip.fade_out}, {})
+        return applied
 
     def _add_effect_block(self, start: float) -> None:
         subject = (f"Ajouté sur la piste d'effets à {format_time(start)}, pour "
@@ -977,7 +989,7 @@ class TimelinePanel(QWidget):
                    "Il s'applique à toute l'image.")
         self._player.seek(start)
         self.tool_opened.emit(EffectsPanel(
-            self._player, self._controller.project, VIDEO, subject,
+            self._player, self._controller.project, (start, start + editing.DEFAULT_EFFECT_BLOCK_DURATION), VIDEO, subject,
             preview=lambda project, effect, params, keyframes: editing.add_effect_block(project, start, effect, params,
                                                                                         keyframes),
             commit=lambda effect, params, keyframes: self._controller.add_effect_block(start, effect, params, keyframes),
@@ -992,13 +1004,13 @@ class TimelinePanel(QWidget):
         subject = "Bloc de la piste d'effets" if clip.is_effect_block else self._subject([clip])
         clip_id, effect_id = clip.id, effect.id
         self.tool_opened.emit(EffectsPanel(
-            self._player, self._controller.project, plugin.kind, subject,
+            self._player, self._controller.project, (clip.start, clip.end), plugin.kind, subject,
             preview=lambda project, _effect, params, keyframes: editing.update_effect(project, clip_id, effect_id,
                                                                                       params, keyframes),
             commit=lambda _effect, params, keyframes: self._controller.update_effect(clip_id, effect_id, params,
                                                                                      keyframes),
-            span=(clip.start, clip.duration), effect_type=effect.type, values=effect.params,
-            keyframes=shifted_keyframes(effect.keyframes, -clip.in_point), edit_mode=True))
+            span=(clip.start, clip.duration), effect_type=effect.type, edit_mode=True,
+            applied={effect.type: (effect.params, shifted_keyframes(effect.keyframes, -clip.in_point))}))
 
     def _on_clip_double_clicked(self, clip_id: str) -> None:
         found = self._controller.project.find_clip(clip_id)
@@ -1068,10 +1080,11 @@ class TimelinePanel(QWidget):
         reset.setEnabled(any(clip.rotation for clip in clips))
 
     def _edit_volume(self, clip: Clip, selection: set) -> None:
-        clip_ids = {c.id for c in self._clips_of((AUDIO,), selection)} or {clip.id}
+        clips = self._clips_of((AUDIO,), selection) or [clip]
+        clip_ids = {c.id for c in clips}
         self._show_playhead_in([clip])
         self.tool_opened.emit(VolumePanel(
-            self._player, self._controller.project, clip.volume, clip_ids,
+            self._player, self._controller.project, self._part(clips), clip.volume, clip_ids,
             commit=lambda volume: self._controller.set_volume(clip_ids, volume)))
 
     def _show_lane_menu(self, track_id: str, time: float, position: QPoint) -> None:

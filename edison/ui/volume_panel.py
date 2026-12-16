@@ -13,6 +13,8 @@ class VolumePanel(ToolPanel):
 
     Parameters
     ----------
+    player, project, played
+        See :class:`ToolPanel`.
     volume : float
         Current volume (1.0 = 100 %).
     clip_ids : set of str
@@ -21,8 +23,8 @@ class VolumePanel(ToolPanel):
         ``commit(volume)`` applies it for real (undoable).
     """
 
-    def __init__(self, player, project, volume: float, clip_ids: set, commit, parent=None):
-        super().__init__(player, project, "Volume", "Appliquer", parent)
+    def __init__(self, player, project, played, volume: float, clip_ids: set, commit, parent=None):
+        super().__init__(player, project, played, "Volume", "Appliquer", parent)
         self._clip_ids = clip_ids
         self._commit = commit
         self.editor = ParamEditor(Param("volume", "Volume", 100, 0, 200, suffix=" %"), volume * 100)

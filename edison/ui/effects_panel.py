@@ -121,7 +121,7 @@ class EffectsPanel(ToolPanel):
 
     Parameters
     ----------
-    player, project
+    player, project, played
         See :class:`ToolPanel`.
     kind : str
         ``VIDEO`` or ``AUDIO``: effects offered.
@@ -136,23 +136,21 @@ class EffectsPanel(ToolPanel):
         counted from its start.
     effect_type : str, optional
         Effect selected when the panel opens.
-    values : dict, optional
-        Initial settings of ``effect_type``.
-    keyframes : dict, optional
-        Initial keyframes of ``effect_type``.
+    applied : dict, optional
+        Effects already applied, ``{effect_type: (values, keyframes)}``: choosing one of them
+        shows its settings to modify them, it is not added twice.
     edit_mode : bool
         Change the settings of an applied effect: the list of effects is hidden.
     """
 
-    def __init__(self, player, project, kind, subject, preview, commit, span,
-                 effect_type=None, values=None, keyframes=None, edit_mode=False, parent=None):
+    def __init__(self, player, project, played, kind, subject, preview, commit, span,
+                 effect_type=None, applied=None, edit_mode=False, parent=None):
         title = "Modifier l'effet" if edit_mode else "Effets vidéo" if kind == VIDEO else "Effets audio"
-        super().__init__(player, project, title, "Appliquer", parent)
+        super().__init__(player, project, played, title, "Appliquer", parent)
         self._preview_function = preview
         self._commit = commit
-        self._initial_values = dict(values or {})
-        self._initial_keyframes = dict(keyframes or {})
-        self._initial_type = effect_type
+        self._applied = dict(applied or {})
+        self._edit_mode = edit_mode
         self._effect_type = None  # no effect chosen yet
         self._start, self._duration = span
         self._editors: dict[str, ParamEditor] = {}
@@ -169,7 +167,10 @@ class EffectsPanel(ToolPanel):
         self._list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._list.setIconSize(QSize(16, 16))
         for effect in effects_of(kind):
-            item = QListWidgetItem(icons.icon("sparkles", size=16), effect.label)
+            if effect.type_id in self._applied:
+                item = QListWidgetItem(icons.icon("sparkles", theme.ACCENT, 16), f"{effect.label}  (déjà appliqué)")
+            else:
+                item = QListWidgetItem(icons.icon("sparkles", size=16), effect.label)
             item.setToolTip(effect.description)
             item.setData(Qt.ItemDataRole.UserRole, effect.type_id)
             self._list.addItem(item)
@@ -228,13 +229,14 @@ class EffectsPanel(ToolPanel):
         effect = get_effect(effect_type)
         self._effect_type = effect_type
         self._effect_name.setText(effect.label)
-        self._description.setText(effect.description)
+        already = effect_type in self._applied and not self._edit_mode
+        self._description.setText(effect.description + ("\nDéjà appliqué : vous modifiez ses réglages." if already else ""))
         while self._form.rowCount():
             self._form.removeRow(0)
         self._editors, self._diamonds = {}, {}
-        initial = effect_type == self._initial_type
-        values = effect.values(self._initial_values if initial else {})
-        self._keyframes = {name: list(points) for name, points in self._initial_keyframes.items()} if initial else {}
+        values, keyframes = self._applied.get(effect_type, ({}, {}))
+        values = effect.values(values)
+        self._keyframes = {name: list(points) for name, points in keyframes.items()}
         for param in effect.params:
             editor = ParamEditor(param, values[param.name])
             editor.changed.connect(lambda name=param.name: self._on_setting_changed(name))

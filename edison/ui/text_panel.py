@@ -55,7 +55,7 @@ class TextPanel(ToolPanel):
 
     Parameters
     ----------
-    player, project
+    player, project, played
         See :class:`ToolPanel`.
     preview : callable
         ``preview(project_copy, text)`` puts the text in a copy of the project.
@@ -65,8 +65,8 @@ class TextPanel(ToolPanel):
         Text to modify (a new text if not given).
     """
 
-    def __init__(self, player, project, preview, commit, text: TextContent | None = None, parent=None):
-        super().__init__(player, project, "Modifier le texte" if text else "Ajouter un texte",
+    def __init__(self, player, project, played, preview, commit, text: TextContent | None = None, parent=None):
+        super().__init__(player, project, played, "Modifier le texte" if text else "Ajouter un texte",
                          "Appliquer" if text else "Ajouter", parent)
         self._preview_function = preview
         self._commit = commit

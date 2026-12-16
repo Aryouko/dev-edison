@@ -27,17 +27,21 @@ class ToolPanel(QWidget):
         Player showing the preview.
     project : Project
         Current project (never modified by the panel).
+    played : tuple of float
+        ``(start, end)`` of the edited clips on the timeline: the only part played while the
+        panel is open.
     title, confirm_text : str
         Texts of the panel and of its confirmation button.
     """
 
     finished = Signal()  # confirmed or cancelled: the panel can be removed
 
-    def __init__(self, player, project, title: str, confirm_text: str, parent=None):
+    def __init__(self, player, project, played: tuple[float, float], title: str, confirm_text: str, parent=None):
         super().__init__(parent)
         self._player = player
         self._project = project
         self._was_playing = player.playing
+        player.set_range(*played)
         self._closed = False
         self._preview_timer = QTimer(self, singleShot=True, interval=PREVIEW_DELAY_MS)
         self._preview_timer.timeout.connect(self.update_preview)
@@ -122,5 +126,6 @@ class ToolPanel(QWidget):
         self._preview_timer.stop()
         if self._player.playing and not self._was_playing:
             self._player.pause()
+        self._player.set_range(None)
         self._player.set_preview(None)
         self._player.playing_changed.disconnect(self._update_play_button)
