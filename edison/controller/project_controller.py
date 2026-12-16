@@ -24,7 +24,7 @@ from edison.media.probe import UnsupportedMediaError, is_supported, probe_media,
 from edison.media.storyboard import Storyboard, build_storyboard
 from edison.model import editing
 from edison.model.editing import EditError
-from edison.model.project import IMAGE, VIDEO, Media, Project, load_project, save_project
+from edison.model.project import IMAGE, TEXT, VIDEO, Media, Project, TextContent, load_project, save_project
 from edison.render.audio_effects import AudioEffectCache
 from edison.render.renderer import MediaSources, render_frame
 from edison.utils import fit_size
@@ -256,13 +256,13 @@ class ProjectController(QObject):
 
     def _thumbnail(self) -> str | None:
         """Base64 JPEG of the first picture of the montage, shown on the home page."""
-        video_clips = [clip for track in self.project.tracks_of(VIDEO) for clip in track.clips]
-        if not video_clips:
+        clips = [clip for track, clip in self.project.iter_clips() if track.kind in (VIDEO, TEXT)]
+        if not clips:
             return None
         width, height = fit_size(self.project.width, self.project.height, 320, 180)
         sources = MediaSources()
         try:
-            frame = render_frame(self.project, min(c.start for c in video_clips), width, height, sources)
+            frame = render_frame(self.project, min(c.start for c in clips), width, height, sources)
         finally:
             sources.close()
         image = QImage(frame.data, width, height, 3 * width, QImage.Format.Format_RGB888)
@@ -484,6 +484,17 @@ class ProjectController(QObject):
     def set_fades(self, clip_id: str, fade_in: float, fade_out: float) -> None:
         """Change the fades of a clip."""
         self._edit("Fondu", editing.set_fades, clip_id, fade_in, fade_out)
+
+    # ---------------------------------------------------------------- texts
+    def add_text(self, start: float, text: TextContent) -> None:
+        """Place a text on a text track."""
+        clip = self._edit("Ajouter un texte", editing.add_text, start, text)
+        if clip is not None:
+            self.select_clips([clip.id])
+
+    def set_text(self, clip_id: str, text: TextContent) -> None:
+        """Change a text or its style."""
+        self._edit("Modifier le texte", editing.set_text, clip_id, text)
 
     # -------------------------------------------------------------- effects
     def add_effect(self, clip_ids, effect_type: str, params: dict) -> None:

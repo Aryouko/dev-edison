@@ -143,3 +143,48 @@ def test_film_strip_and_key_frames_are_drawn_on_the_clip(qtbot, window):
 
     controller.close_project()
     assert not controller.storyboards
+
+
+def test_text_is_added_then_modified_with_the_dialog(qtbot, window, monkeypatch):
+    from PySide6.QtGui import QColor
+
+    from edison.ui.text_dialog import TextDialog
+
+    controller, panel = window.controller, window.editor.timeline_panel
+    controller.create_project("Texte")
+    window._show_page(window.editor)
+
+    def answer(write, accept=True):
+        def fake_exec(dialog):
+            write(dialog)
+            dialog._update_preview()
+            assert controller.project.duration == duration_before  # only a copy is modified
+            dialog.accept() if accept else dialog.reject()
+        monkeypatch.setattr(TextDialog, "exec", fake_exec)
+
+    duration_before = 0
+    answer(lambda dialog: dialog.edit.setPlainText("Annulé"), accept=False)
+    panel.text_action.trigger()
+    assert controller.project.duration == 0 and window.player.duration == 0
+
+    def write(dialog):
+        dialog.edit.setPlainText("")
+        assert not dialog.apply_button.isEnabled()
+        dialog.edit.setPlainText("Bonjour")
+        assert dialog.apply_button.isEnabled()
+
+    answer(write)
+    panel.text_action.trigger()
+    (clip,) = controller.project.tracks_of("text")[0].clips
+    assert clip.text.content == "Bonjour" and controller.selected_clips == {clip.id}
+
+    duration_before = controller.project.duration
+    answer(lambda dialog: dialog.editors["color"].set_color(QColor("#00ff00")))
+    panel._on_clip_double_clicked(clip.id)
+    text = controller.project.find_clip(clip.id)[1].text
+    assert (text.content, text.color) == ("Bonjour", "#00ff00")
+    controller.undo_stack.undo()
+    assert controller.project.find_clip(clip.id)[1].text.color == "#ffffff"
+    controller.undo_stack.undo()
+    assert not controller.project.tracks_of("text")
+    assert window.player.duration == 0

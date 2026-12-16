@@ -20,12 +20,13 @@ from edison.config import ASSETS_DIR, WAVEFORM_RATE
 from edison.effects import get_effect
 from edison.effects.audio import FADE
 from edison.model import editing
-from edison.model.project import AUDIO, EFFECT, IMAGE, VIDEO, Clip, EffectInstance, Media, Track
+from edison.model.project import AUDIO, EFFECT, IMAGE, TEXT, VIDEO, Clip, EffectInstance, Media, Track
 from edison.render.renderer import gain_envelope
 from edison.ui import icons, theme
 from edison.ui.dialogs import VolumeDialog
 from edison.ui.effects_dialog import EffectsDialog
 from edison.ui.import_panel import MEDIA_MIME
+from edison.ui.text_dialog import TextDialog
 from edison.ui.painting import draw_cover, draw_pixmap, rounded, to_qimage
 from edison.utils import format_time
 
@@ -41,7 +42,8 @@ MIN_ZOOM, MAX_ZOOM = 4.0, 800.0  # pixels per second
 TAIL_SECONDS = 30.0  # scrollable space after the last clip
 RULER_STEPS = (0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600)
 KEYFRAME_SPACING = 9  # pixels; key frames closer than this share one mark
-TRACK_ICONS = {VIDEO: "video", AUDIO: "audio", EFFECT: "sparkles"}
+PICTURES = (VIDEO, TEXT)  # kinds of tracks whose clips receive the video effects
+TRACK_ICONS = {TEXT: "text", VIDEO: "video", AUDIO: "audio", EFFECT: "sparkles"}
 
 
 @dataclass
@@ -496,11 +498,13 @@ class TimelineWidget(QWidget):
                     opacity: float = 1.0, invalid: bool = False, in_point: float | None = None,
                     note: str = "") -> None:
         media = self.project.get_media(clip.media_id)
-        missing = not clip.is_effect_block and (media is None or clip.media_id in self._controller.missing)
+        missing = bool(clip.media_id) and (media is None or clip.media_id in self._controller.missing)
         if missing:
             color = theme.MISSING_CLIP
         elif kind == EFFECT:
             color = theme.EFFECT_CLIP_SELECTED if selected else theme.EFFECT_CLIP
+        elif kind == TEXT:
+            color = theme.TEXT_CLIP_SELECTED if selected else theme.TEXT_CLIP
         elif kind == VIDEO:
             color = theme.VIDEO_CLIP_SELECTED if selected else theme.VIDEO_CLIP
         else:
@@ -528,6 +532,8 @@ class TimelineWidget(QWidget):
         effects = self._effect_labels(clip)
         if clip.is_effect_block:
             name = " + ".join(effects) or "Effet"
+        elif clip.text is not None:
+            name = " ".join(clip.text.content.split())
         else:
             name = media.name if media else "Média supprimé"
         if effects and not clip.is_effect_block:  # small icon showing the applied effects
@@ -775,6 +781,9 @@ class TimelinePanel(QWidget):
         self.merge_action = QAction(icons.icon("merge", size=16), "Fusionner", self)
         self.merge_action.setShortcut(QKeySequence("Ctrl+M"))
         self.merge_action.triggered.connect(controller.merge_selected_junction)
+        self.text_action = QAction(icons.icon("text", size=16), "Texte", self)
+        self.text_action.setShortcut(QKeySequence("Ctrl+T"))
+        self.text_action.triggered.connect(self.add_text)
         self.effect_action = QAction(icons.icon("sparkles", size=16), "Effet", self)
         self.effect_action.setShortcut(QKeySequence("Ctrl+E"))
         self.effect_action.triggered.connect(self.open_effects)
@@ -784,6 +793,7 @@ class TimelinePanel(QWidget):
             self.delete_action: "Supprime les éléments sélectionnés (Suppr)",
             self.cut_action: "Coupe le clip sélectionné à la position du curseur (Ctrl+K)",
             self.merge_action: "Fusionne deux clips collés quand la jonction est sélectionnée (Ctrl+M)",
+            self.text_action: "Ajoute un texte à la position du curseur (Ctrl+T)",
             self.effect_action: "Ouvre la pop-up des effets pour l'élément sélectionné ; sans sélection, "
                                 "ajoute un effet sur la piste d'effets (Ctrl+E)",
         }
@@ -847,19 +857,37 @@ class TimelinePanel(QWidget):
         self.delete_action.setEnabled(bool(self._controller.selected_clips))
         self.cut_action.setEnabled(self._controller.can_cut(self._player.position))
         self.merge_action.setEnabled(self._controller.can_merge())
+        self.text_action.setEnabled(self._controller.project is not None)
         self.effect_action.setEnabled(self._controller.project is not None)
 
+    # ------------------------------------------------------------------ texts
+    def add_text(self) -> None:
+        """"Texte" tool: write a new text, placed at the cursor."""
+        start = self._player.position
+        self._player.pause()
+        TextDialog.run(self, self._player, self._controller.project,
+                       preview=lambda project, text: editing.add_text(project, start, text),
+                       commit=lambda text: self._controller.add_text(start, text))
+
+    def _edit_text(self, clip: Clip) -> None:
+        clip_id = clip.id
+        self._player.pause()
+        self._show_playhead_in([clip])
+        TextDialog.run(self, self._player, self._controller.project,
+                       preview=lambda project, text: editing.set_text(project, clip_id, text),
+                       commit=lambda text: self._controller.set_text(clip_id, text), text=clip.text)
+
     # ---------------------------------------------------------------- effects
-    def _clips_of(self, kind: str, clip_ids) -> list[Clip]:
+    def _clips_of(self, kinds: tuple, clip_ids) -> list[Clip]:
         return [clip for track, clip in self._controller.project.iter_clips()
-                if clip.id in clip_ids and track.kind == kind]
+                if clip.id in clip_ids and track.kind in kinds]
 
     def open_effects(self) -> None:
         """"Effet" tool: effects of the selected clips, or a new effect block without selection."""
         selection = self._controller.selected_clips
-        video = self._clips_of(VIDEO, selection)
-        audio = self._clips_of(AUDIO, selection)
-        blocks = self._clips_of(EFFECT, selection)
+        video = self._clips_of(PICTURES, selection)
+        audio = self._clips_of((AUDIO,), selection)
+        blocks = self._clips_of((EFFECT,), selection)
         if video:
             self._add_effect_to_clips(video, VIDEO)
         elif audio:
@@ -877,7 +905,8 @@ class TimelinePanel(QWidget):
 
     def _subject(self, clips: list[Clip]) -> str:
         project = self._controller.project
-        names = sorted({project.get_media(clip.media_id).name for clip in clips if project.get_media(clip.media_id)})
+        names = {project.get_media(clip.media_id).name for clip in clips if project.get_media(clip.media_id)}
+        names = sorted(names | {"texte" for clip in clips if clip.text is not None})
         return "Appliqué à : " + ", ".join(names)
 
     def _add_effect_to_clips(self, clips: list[Clip], kind: str, effect_type: str | None = None) -> None:
@@ -920,6 +949,8 @@ class TimelinePanel(QWidget):
         found = self._controller.project.find_clip(clip_id)
         if found and found[1].is_effect_block and found[1].effects:
             self._edit_effect(found[1], found[1].effects[0])
+        elif found and found[1].text is not None:
+            self._edit_text(found[1])
 
     # ---------------------------------------------------------- context menus
     def _show_clip_menu(self, clip_id: str, position: QPoint) -> None:
@@ -934,16 +965,19 @@ class TimelinePanel(QWidget):
             menu.addAction(icons.icon("sparkles", size=16), "Modifier l'effet…",
                            lambda: self._edit_effect(clip, clip.effects[0]))
             menu.addAction(icons.icon("copy", size=16), "Dupliquer", lambda: self._controller.duplicate_clips(selection))
-        elif track.kind == VIDEO:
-            split = menu.addAction(icons.icon("unlink", size=16), "Séparer l'audio et la vidéo",
-                                   lambda: self._controller.unlink_clip(clip_id))
-            split.setEnabled(bool(project.linked_clips(clip)))
-            clips = self._clips_of(VIDEO, selection) or [clip]
+        elif track.kind in PICTURES:
+            if track.kind == TEXT:
+                menu.addAction(icons.icon("text", size=16), "Modifier le texte…", lambda: self._edit_text(clip))
+            else:
+                split = menu.addAction(icons.icon("unlink", size=16), "Séparer l'audio et la vidéo",
+                                       lambda: self._controller.unlink_clip(clip_id))
+                split.setEnabled(bool(project.linked_clips(clip)))
+            clips = self._clips_of(PICTURES, selection) or [clip]
             menu.addAction(icons.icon("sparkles", size=16), "Effet…", lambda: self._add_effect_to_clips(clips, VIDEO))
             self._add_applied_effects_menu(menu, clip)
             menu.addAction(icons.icon("copy", size=16), "Dupliquer", lambda: self._controller.duplicate_clips(selection))
         else:
-            clips = self._clips_of(AUDIO, selection) or [clip]
+            clips = self._clips_of((AUDIO,), selection) or [clip]
             menu.addAction(icons.icon("volume", size=16), "Volume…", lambda: self._edit_volume(clip, selection))
             menu.addAction(icons.icon("sparkles", size=16), "Effet…", lambda: self._add_effect_to_clips(clips, AUDIO))
             self._add_applied_effects_menu(menu, clip)
@@ -970,7 +1004,7 @@ class TimelinePanel(QWidget):
     def _edit_volume(self, clip: Clip, selection: set) -> None:
         volume = VolumeDialog.ask(self, clip.volume)
         if volume is not None:
-            audio_ids = {c.id for c in self._clips_of(AUDIO, selection)}
+            audio_ids = {c.id for c in self._clips_of((AUDIO,), selection)}
             self._controller.set_volume(audio_ids or {clip.id}, volume)
 
     def _show_lane_menu(self, track_id: str, time: float, position: QPoint) -> None:
@@ -986,7 +1020,8 @@ class TimelinePanel(QWidget):
         menu = QMenu(self)
         remove = menu.addAction(icons.icon("trash", size=16), f"Supprimer la piste « {track.name} »",
                                 lambda: self._controller.remove_track(track_id))
-        can_remove = not track.clips and len(self._controller.project.tracks_of(track.kind)) > 1
+        can_remove = not track.clips and (
+            track.kind == TEXT or len(self._controller.project.tracks_of(track.kind)) > 1)
         remove.setEnabled(can_remove)
         if not can_remove:
             menu.addAction("Seule une piste vide peut être supprimée").setEnabled(False)

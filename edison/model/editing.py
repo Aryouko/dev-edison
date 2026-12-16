@@ -11,14 +11,16 @@ import math
 from dataclasses import dataclass, replace
 
 from edison.effects.audio import FADE
-from edison.model.project import AUDIO, EFFECT, IMAGE, VIDEO, Clip, EffectInstance, Media, Project, Track, new_id
+from edison.model.project import (AUDIO, EFFECT, IMAGE, TEXT, VIDEO, Clip, EffectInstance, Media, Project, TextContent,
+                                  Track, new_id)
 
 EPSILON = 1e-6
 MIN_CLIP_DURATION = 0.1
 MIN_SCALE, MAX_SCALE = 0.05, 4.0  # size of a picture on the output (1.0 = fitted)
 JOIN_TOLERANCE = 1e-3
 DEFAULT_EFFECT_BLOCK_DURATION = 3.0
-TRACK_PREFIXES = {VIDEO: "Vidéo", AUDIO: "Audio", EFFECT: "Effets"}
+DEFAULT_TEXT_DURATION = 5.0
+TRACK_PREFIXES = {TEXT: "Texte", VIDEO: "Vidéo", AUDIO: "Audio", EFFECT: "Effets"}
 
 
 class EditError(Exception):
@@ -73,13 +75,15 @@ def _group(project: Project, clip_ids) -> list[tuple[Track, Clip]]:
 def add_track(project: Project, kind: str) -> Track:
     """Add an empty track.
 
-    New video tracks are added on top (displayed in front), audio tracks after the
-    other audio tracks, effect tracks at the bottom.
+    New text tracks are added on top (displayed in front), video tracks above the other
+    video tracks, audio tracks after the other audio tracks, effect tracks at the bottom.
     """
     numbers = [int(t.name.split()[-1]) for t in project.tracks_of(kind) if t.name.split()[-1].isdigit()]
     track = Track(new_id(), kind, f"{TRACK_PREFIXES[kind]} {max(numbers, default=0) + 1}")
-    if kind == VIDEO:
+    if kind == TEXT:
         project.tracks.insert(0, track)
+    elif kind == VIDEO:
+        project.tracks.insert(len(project.tracks_of(TEXT)), track)
     elif kind == AUDIO:
         first_effect = next((i for i, t in enumerate(project.tracks) if t.kind == EFFECT), len(project.tracks))
         project.tracks.insert(first_effect, track)
@@ -89,13 +93,13 @@ def add_track(project: Project, kind: str) -> Track:
 
 
 def remove_track(project: Project, track_id: str) -> None:
-    """Remove an empty track (at least one track of each kind is kept)."""
+    """Remove an empty track (at least one track of each kind is kept, except for the texts)."""
     track = project.get_track(track_id)
     if track is None:
         return
     if track.clips:
         raise EditError("La piste doit être vide pour être supprimée.")
-    if len(project.tracks_of(track.kind)) <= 1:
+    if track.kind != TEXT and len(project.tracks_of(track.kind)) <= 1:
         raise EditError("Le projet doit garder au moins une piste de ce type.")
     project.tracks.remove(track)
 
@@ -260,7 +264,7 @@ def trim_bounds(project: Project, clip_id: str, edge: str) -> tuple[float, float
     low, high = -math.inf, math.inf
     for track, clip in group:
         media = project.get_media(clip.media_id)
-        if clip.is_effect_block or (media and media.kind == IMAGE):  # no source length: only the neighbours limit it
+        if not clip.media_id or (media and media.kind == IMAGE):  # no source length: only the neighbours limit it
             media_duration, in_point = math.inf, math.inf
         else:
             media_duration = media.duration if media else clip.source_end
@@ -335,6 +339,7 @@ def can_merge(left: Clip, right: Clip) -> bool:
     """Return True if two touching clips are consecutive parts of the same media, with the same effects."""
     return (
         left.media_id == right.media_id
+        and left.text == right.text
         and abs(left.end - right.start) < JOIN_TOLERANCE
         and abs(left.source_end - right.in_point) < JOIN_TOLERANCE
         and _effect_settings(left) == _effect_settings(right)
@@ -432,10 +437,10 @@ def set_volume(project: Project, clip_ids, volume: float) -> None:
 
 
 def set_transform(project: Project, clip_id: str, position_x: float, position_y: float, scale: float) -> None:
-    """Move and resize the picture of a video track clip (centre and size, relative to the output)."""
+    """Move and resize the picture of a video or text clip (centre and size, relative to the output)."""
     found = project.find_clip(clip_id)
-    if found is None or found[0].kind != VIDEO:
-        raise EditError("Seuls les clips des pistes vidéo peuvent être déplacés dans l'image.")
+    if found is None or found[0].kind not in (VIDEO, TEXT):
+        raise EditError("Seuls les clips des pistes vidéo et texte peuvent être déplacés dans l'image.")
     clip = found[1]
     clip.position_x, clip.position_y = position_x, position_y
     clip.scale = min(max(scale, MIN_SCALE), MAX_SCALE)
@@ -458,6 +463,34 @@ def _clamp_fades(clip: Clip) -> None:
         scale = clip.duration / total
         clip.fade_in *= scale
         clip.fade_out *= scale
+
+
+# ----------------------------------------------------------------------- texts
+def add_text(project: Project, start: float, text: TextContent, duration: float = DEFAULT_TEXT_DURATION) -> Clip:
+    """Place a text on the first text track free at ``start`` (a new track if needed)."""
+    _check_text(text)
+    start = max(0.0, start)
+    track = next((t for t in project.tracks_of(TEXT) if not overlaps(t, start, start + duration)), None)
+    if track is None:
+        track = add_track(project, TEXT)
+    clip = Clip(new_id(), "", start, 0.0, duration, text=text)
+    track.clips.append(clip)
+    track.sort()
+    return clip
+
+
+def set_text(project: Project, clip_id: str, text: TextContent) -> None:
+    """Change the text of a text clip."""
+    _check_text(text)
+    found = project.find_clip(clip_id)
+    if found is None or found[1].text is None:
+        raise EditError("Ce texte n'existe plus.")
+    found[1].text = text
+
+
+def _check_text(text: TextContent) -> None:
+    if not text.content.strip():
+        raise EditError("Écrivez un texte avant de l'ajouter.")
 
 
 # --------------------------------------------------------------------- effects

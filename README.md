@@ -39,7 +39,8 @@ Les médias de test (`tests/assets/`) sont courts et légers.
 | Importer des médias | Vidéos, sons ou images : case « + » de l'onglet Import, ou glisser des fichiers depuis l'explorateur (une image dure 5 s, rognable librement) |
 | Ajouter un média à la trame | Glisser sa vignette sur une piste, ou double-cliquer dessus |
 | Superposer une image | La déposer sur une vidéo dans la trame : elle va sur une piste au-dessus. Les zones transparentes (PNG, WebP) laissent voir ce qui est dessous |
-| Déplacer / redimensionner une image | Dans la zone de rendu : cliquer sur l'image puis la glisser (elle s'aimante au centre et aux bords) ; tirer un coin ou utiliser la molette pour la taille ; double-clic pour la remettre en place |
+| Ajouter un texte | Bouton « Texte » (Ctrl+T) : il est placé au curseur, sur une piste de texte au premier plan. Double-clic sur le clip dans la trame pour le modifier |
+| Déplacer / redimensionner une image ou un texte | Dans la zone de rendu : cliquer dessus puis glisser (l'élément s'aimante au centre et aux bords) ; tirer un coin ou utiliser la molette pour la taille ; double-clic pour remettre en place |
 | Déplacer un clip | Glisser-déposer (même piste ou autre piste du même type) |
 | Rogner un clip | Tirer sur son bord gauche ou droit |
 | Sélection multiple | Ctrl + clic |
@@ -63,10 +64,10 @@ edison/
 ├── model/          Modèle de données sans Qt (Project → Track → Clip → EffectInstance) et opérations d'édition
 ├── effects/        Effets en plugins : base.py (Effect, Param, registre, liens FFmpeg / pedalboard), video.py, audio.py
 ├── media/          Lecture des fichiers : analyse, décodage vidéo (PyAV), miniatures et images clés de la trame (storyboard.py), décodage audio (FFmpeg)
-├── render/         render_frame / mix_audio (utilisés par l'aperçu ET l'export), cache des effets audio, export
+├── render/         render_frame / mix_audio (utilisés par l'aperçu ET l'export), textes (text.py, Pillow), cache des effets audio, export
 ├── controller/     Contrôleur du projet (sélection, undo/redo via QUndoStack) et lecteur temps réel
 ├── ui/             Vues Qt : accueil, onglets Import/Export, zone de rendu (layer_editor.py : déplacer les images), trame
-└── assets/         Logo et mascotte
+└── assets/         Logo, mascotte et polices des textes (licence libre OFL, jointe)
 ```
 
 - Le modèle ne dépend pas de Qt ; les vues écoutent les signaux du contrôleur.

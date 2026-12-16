@@ -25,6 +25,8 @@ VIDEO_CLIP = "#5a2ee0"
 VIDEO_CLIP_SELECTED = PRIMARY_LIGHT
 AUDIO_CLIP = "#2c6658"
 AUDIO_CLIP_SELECTED = "#3a8a76"
+TEXT_CLIP = "#8a5a12"
+TEXT_CLIP_SELECTED = "#b57a1f"
 EFFECT_CLIP = "#8f22a8"
 EFFECT_CLIP_SELECTED = "#b43bcf"
 MISSING_CLIP = "#5c2633"
@@ -124,9 +126,9 @@ def stylesheet() -> str:
     QComboBox QAbstractItemView {{ background: {SURFACE_ALT}; border: 1px solid {BORDER}; outline: 0;
                                    selection-background-color: {PRIMARY}; padding: 4px; }}
 
-    QLineEdit, QSpinBox, QDoubleSpinBox {{ background: {BACKGROUND}; border: 1px solid {BORDER}; border-radius: 8px;
+    QLineEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox {{ background: {BACKGROUND}; border: 1px solid {BORDER}; border-radius: 8px;
                                           padding: 6px 10px; selection-background-color: {PRIMARY}; }}
-    QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus {{ border-color: {PRIMARY_LIGHT}; }}
+    QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus {{ border-color: {PRIMARY_LIGHT}; }}
 
     QProgressBar {{ background: {BACKGROUND}; border: none; border-radius: 6px; height: 12px;
                     text-align: center; font-size: 8pt; color: {TEXT}; }}

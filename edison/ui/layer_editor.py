@@ -1,6 +1,6 @@
 """Moving and resizing pictures directly in the render area.
 
-The selected clip of a video track (image or video) gets a frame with four handles:
+The selected clip of a video or text track (image, video or text) gets a frame with four handles:
 * drag inside the frame: move the picture (it snaps to the centre and to the edges);
 * drag a corner: resize it (the centre stays in place, the proportions are kept);
 * mouse wheel on the picture: resize it step by step;
@@ -62,7 +62,7 @@ class LayerEditorView(VideoView):
     def _project(self) -> Project | None:
         return self._drag.preview if self._drag else self._controller.project
 
-    def _target(self) -> tuple[Clip, Media] | None:
+    def _target(self) -> tuple[Clip, Media | None] | None:
         """The selected picture visible at the cursor, if any (the one that can be edited)."""
         project = self._project()
         if project is None:
@@ -71,7 +71,7 @@ class LayerEditorView(VideoView):
         return next(((clip, media) for clip, media in visible_layers(project, self._player.position)
                      if clip.id in selected), None)
 
-    def _frame_of(self, clip: Clip, media: Media) -> QRectF:
+    def _frame_of(self, clip: Clip, media: Media | None) -> QRectF:
         """Rectangle of a picture in the widget (same computation as the rendering)."""
         project, area = self._project(), self.image_rect()
         left, top, width, height = layer_geometry(media, clip, project.width, project.height)
