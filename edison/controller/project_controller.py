@@ -21,6 +21,7 @@ from edison.config import WAVEFORM_RATE
 from edison.controller.recent import add_recent_project, unique_project_path
 from edison.media.audio import AudioStore, waveform_peaks
 from edison.media.probe import UnsupportedMediaError, is_supported, probe_media, video_thumbnail
+from edison.media.storyboard import Storyboard, build_storyboard
 from edison.model import editing
 from edison.model.editing import EditError
 from edison.model.project import IMAGE, VIDEO, Media, Project, load_project, save_project
@@ -88,6 +89,33 @@ class _ImportTask(QRunnable):
         self.signals.finished.emit(self, media, preview, waveform)
 
 
+class _StoryboardSignals(QObject):
+    finished = Signal(object, object)  # task, storyboard or None
+
+
+class _StoryboardTask(QRunnable):
+    """Background reading of the film strip and key frames of a video (after its import)."""
+
+    def __init__(self, controller: ProjectController, media: Media):
+        super().__init__()
+        self.setAutoDelete(False)  # kept alive by the controller until its result is handled
+        self.signals = _StoryboardSignals()
+        self.generation = controller._generation
+        self.media = media
+        self._controller = controller
+
+    def _is_cancelled(self) -> bool:
+        return self.generation != self._controller._generation  # the project was closed
+
+    def run(self):
+        storyboard = None
+        try:
+            storyboard = build_storyboard(self.media, self._is_cancelled)
+        except Exception:  # only decorative: the clip stays plain
+            logger.exception("Cannot read the pictures of %s", self.media.path)
+        self.signals.finished.emit(self, storyboard)
+
+
 class ProjectController(QObject):
     """Open project, media library, selection and editing actions."""
 
@@ -96,6 +124,7 @@ class ProjectController(QObject):
     project_renamed = Signal()
     project_changed = Signal()  # timeline content or media changed
     media_changed = Signal()  # library content or thumbnails changed
+    storyboards_changed = Signal()  # film strip of a video ready
     selection_changed = Signal()
     dirty_changed = Signal()
     import_progress = Signal(int)  # number of imports in progress
@@ -113,6 +142,7 @@ class ProjectController(QObject):
         self.audio_store = AudioStore()
         self.previews: dict[str, np.ndarray] = {}  # thumbnail (video) or waveform peaks (audio)
         self.waveforms: dict[str, np.ndarray] = {}  # WAVEFORM_RATE peaks per second of each media with sound
+        self.storyboards: dict[str, Storyboard] = {}  # film strip and key frames of each video
         self.audio_effects = AudioEffectCache(self.audio_store)
         self.missing: set[str] = set()
         self.selected_clips: set[str] = set()
@@ -121,6 +151,9 @@ class ProjectController(QObject):
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(2)
         self._tasks: set[_ImportTask] = set()
+        self._storyboard_pool = QThreadPool(self)  # separate: a long video must not delay the imports
+        self._storyboard_pool.setMaxThreadCount(1)
+        self._storyboard_tasks: set[_StoryboardTask] = set()
         self._generation = 0  # results of imports started for a previous project are ignored
         self._errors: list[tuple[str, str]] = []
 
@@ -187,6 +220,7 @@ class ProjectController(QObject):
         self.audio_effects.clear()
         self.previews.clear()
         self.waveforms.clear()
+        self.storyboards.clear()
         self.missing.clear()
         self.selected_clips.clear()
         self.selected_junction = None
@@ -277,9 +311,24 @@ class ProjectController(QObject):
         self.previews[media.id] = preview
         if waveform is not None:
             self.waveforms[media.id] = waveform
+        if media.kind == VIDEO:
+            self._start_storyboard(media)
         self.media_changed.emit()
         self.project_changed.emit()
         self._report_errors()
+
+    def _start_storyboard(self, media: Media) -> None:
+        task = _StoryboardTask(self, media)
+        task.signals.finished.connect(self._on_storyboard_finished)
+        self._storyboard_tasks.add(task)
+        self._storyboard_pool.start(task)
+
+    def _on_storyboard_finished(self, task, storyboard) -> None:
+        self._storyboard_tasks.discard(task)
+        if storyboard is None or task.generation != self._generation or not self.project.get_media(task.media.id):
+            return
+        self.storyboards[task.media.id] = storyboard
+        self.storyboards_changed.emit()
 
     def _on_import_failed(self, task, reason) -> None:
         self._tasks.discard(task)
@@ -303,6 +352,7 @@ class ProjectController(QObject):
         self.project.media = [media for media in self.project.media if media.id != media_id]
         self.previews.pop(media_id, None)
         self.waveforms.pop(media_id, None)
+        self.storyboards.pop(media_id, None)
         self.audio_store.discard(media_id)
         self._mark_dirty()
         self.media_changed.emit()

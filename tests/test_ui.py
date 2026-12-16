@@ -109,3 +109,37 @@ def test_picture_is_moved_and_resized_with_the_mouse(qtbot, window):
     qtbot.mouseDClick(view, Qt.MouseButton.LeftButton, pos=view._frame_of(clip, video).center().toPoint())
     clip = controller.project.find_clip(clip.id)[1]
     assert (clip.position_x, clip.position_y, clip.scale) == (0.5, 0.5, 1.0)
+
+
+def test_film_strip_and_key_frames_are_drawn_on_the_clip(qtbot, window):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QColor
+
+    controller = window.controller
+    controller.create_project("Miniatures")
+    window._show_page(window.editor)
+    window.resize(1400, 900)
+    controller.import_files([str(ASSETS / "sample.mp4")])
+    qtbot.waitUntil(lambda: bool(controller.storyboards), timeout=10000)
+    media = controller.project.media[0]
+    controller.add_media_clip(media.id, 1.0)
+    controller.clear_selection()
+    timeline = window.editor.timeline_panel.timeline
+    rect = timeline._clip_rect(0, 1.0, media.duration)
+
+    def pixels():
+        image = timeline.grab().toImage()
+        y = round(rect.center().y()) + 3
+        film = {image.pixelColor(QPoint(x, y)).rgb() for x in range(round(rect.left()) + 40, round(rect.right()) - 5)}
+        mark = image.pixelColor(QPoint(round(rect.left()) + 2, round(rect.bottom()) - 7))
+        return len(film), mark
+
+    colors, mark = pixels()
+    assert colors > 5  # pictures, not a plain block
+    assert mark == QColor(theme.ACCENT)  # the first picture of a video is a key frame
+    controller.storyboards.clear()
+    controller.storyboards_changed.emit()
+    assert pixels()[1] != QColor(theme.ACCENT)
+
+    controller.close_project()
+    assert not controller.storyboards

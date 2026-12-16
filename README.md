@@ -49,6 +49,7 @@ Les médias de test (`tests/assets/`) sont courts et légers.
 | Annuler / rétablir | Ctrl+Z / Ctrl+Y |
 | Lecture / pause | Espace |
 | Image précédente / suivante | ← / → |
+| Images clés (keyframes) | Losanges jaunes en bas des clips vidéo, sous les miniatures |
 | Zoom de la trame | Ctrl + molette (la molette seule fait défiler) |
 | Effets | Bouton « Effet » (Ctrl+E) ou clic droit « Effet… » sur un clip ; sans sélection, l'effet est ajouté sur la piste d'effets et s'applique à toute l'image |
 | Modifier / retirer un effet | Clic droit sur le clip > « Effets appliqués » (double-clic sur un bloc de la piste d'effets) |
@@ -61,7 +62,7 @@ Les médias de test (`tests/assets/`) sont courts et légers.
 edison/
 ├── model/          Modèle de données sans Qt (Project → Track → Clip → EffectInstance) et opérations d'édition
 ├── effects/        Effets en plugins : base.py (Effect, Param, registre, liens FFmpeg / pedalboard), video.py, audio.py
-├── media/          Lecture des fichiers : analyse, décodage vidéo (PyAV), décodage audio (FFmpeg)
+├── media/          Lecture des fichiers : analyse, décodage vidéo (PyAV), miniatures et images clés de la trame (storyboard.py), décodage audio (FFmpeg)
 ├── render/         render_frame / mix_audio (utilisés par l'aperçu ET l'export), cache des effets audio, export
 ├── controller/     Contrôleur du projet (sélection, undo/redo via QUndoStack) et lecteur temps réel
 ├── ui/             Vues Qt : accueil, onglets Import/Export, zone de rendu (layer_editor.py : déplacer les images), trame

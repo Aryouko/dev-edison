@@ -20,13 +20,13 @@ from edison.config import ASSETS_DIR, WAVEFORM_RATE
 from edison.effects import get_effect
 from edison.effects.audio import FADE
 from edison.model import editing
-from edison.model.project import AUDIO, EFFECT, VIDEO, Clip, EffectInstance, Media, Track
+from edison.model.project import AUDIO, EFFECT, IMAGE, VIDEO, Clip, EffectInstance, Media, Track
 from edison.render.renderer import gain_envelope
 from edison.ui import icons, theme
 from edison.ui.dialogs import VolumeDialog
 from edison.ui.effects_dialog import EffectsDialog
 from edison.ui.import_panel import MEDIA_MIME
-from edison.ui.painting import draw_pixmap, rounded
+from edison.ui.painting import draw_cover, draw_pixmap, rounded, to_qimage
 from edison.utils import format_time
 
 HEADER_WIDTH = 132
@@ -40,6 +40,7 @@ DRAG_THRESHOLD = 4  # pixels before a click becomes a drag
 MIN_ZOOM, MAX_ZOOM = 4.0, 800.0  # pixels per second
 TAIL_SECONDS = 30.0  # scrollable space after the last clip
 RULER_STEPS = (0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600)
+KEYFRAME_SPACING = 9  # pixels; key frames closer than this share one mark
 TRACK_ICONS = {VIDEO: "video", AUDIO: "audio", EFFECT: "sparkles"}
 
 
@@ -99,6 +100,7 @@ class TimelineWidget(QWidget):
         self._playhead = 0.0
         self._drag: _Drag | None = None
         self._drop: _Drop | None = None
+        self._film: dict[str, list[QPixmap]] = {}  # media id -> pictures drawn on its clips
         self._empty_mascot = QPixmap(str(ASSETS_DIR / "mascot_sleeping.png"))
         self.setMouseTracking(True)
         self.setAcceptDrops(True)
@@ -123,7 +125,8 @@ class TimelineWidget(QWidget):
 
         controller.project_changed.connect(self._on_project_changed)
         controller.selection_changed.connect(self.update)
-        controller.media_changed.connect(self.update)
+        controller.media_changed.connect(self._on_film_changed)
+        controller.storyboards_changed.connect(self._on_film_changed)
 
     # ================================================================ public
     @property
@@ -219,6 +222,10 @@ class TimelineWidget(QWidget):
     def _on_project_changed(self) -> None:
         self._drop = None
         self._update_scrollbars()
+        self.update()
+
+    def _on_film_changed(self) -> None:
+        self._film.clear()
         self.update()
 
     def resizeEvent(self, event) -> None:
@@ -506,6 +513,8 @@ class TimelineWidget(QWidget):
         painter.setClipPath(path, Qt.ClipOperation.IntersectClip)
         if kind == AUDIO:
             self._paint_waveform(painter, body, clip, clip.in_point if in_point is None else in_point)
+        elif kind == VIDEO and media is not None and not missing:
+            self._paint_film(painter, body, media, clip.in_point if in_point is None else in_point, color)
         self._paint_fades(painter, body, clip)
         # Texts
         font = QFont(painter.font())
@@ -559,6 +568,51 @@ class TimelineWidget(QWidget):
     def _effect_labels(clip: Clip) -> list[str]:
         plugins = [get_effect(effect.type) for effect in clip.effects]
         return [plugin.label for plugin in plugins if plugin is not None]
+
+    def _film_pixmaps(self, media: Media) -> list[QPixmap]:
+        """Pictures of a media as pixmaps, converted once."""
+        if media.id not in self._film:
+            storyboard = self._controller.storyboards.get(media.id)
+            preview = self._controller.previews.get(media.id)
+            if storyboard is not None:
+                pictures = storyboard.pictures
+            else:  # an image has a single picture; so has a video while its storyboard is being read
+                pictures = [preview] if preview is not None else []
+            self._film[media.id] = [QPixmap.fromImage(to_qimage(picture)) for picture in pictures]
+        return self._film[media.id]
+
+    def _paint_film(self, painter: QPainter, body: QRectF, media: Media, in_point: float, color: str) -> None:
+        """Draw the pictures of the video along the clip, then a diamond on each key frame."""
+        pixmaps = self._film_pixmaps(media)
+        if not pixmaps:
+            return
+        storyboard = self._controller.storyboards.get(media.id)
+        left, right = max(body.left(), HEADER_WIDTH), min(body.right(), self.width())
+        tile = max(12.0, body.height() * pixmaps[0].width() / max(1, pixmaps[0].height()))
+        x = body.left() + max(0, math.floor((left - body.left()) / tile)) * tile  # first visible picture
+        while x < right:
+            time = in_point + (min(x + tile / 2, body.right()) - body.left()) / self._zoom
+            index = storyboard.index_at(time) if storyboard is not None else 0
+            draw_cover(painter, QRectF(x, body.top(), tile, body.height()), pixmaps[index])
+            x += tile
+        tint = QColor(color)  # keeps the colour of the track and the texts readable
+        tint.setAlpha(105)
+        painter.fillRect(body, tint)
+        painter.fillRect(QRectF(body.left(), body.top(), body.width(), 20), QColor(0, 0, 0, 120))
+        if storyboard is None or media.kind == IMAGE:
+            return
+        painter.setPen(QPen(QColor(theme.INK), 1))
+        painter.setBrush(QColor(theme.ACCENT))
+        y = body.bottom() - 6
+        first_time, last_time = (in_point + (edge - body.left()) / self._zoom for edge in (left, right))
+        first, stop = np.searchsorted(storyboard.keyframes, (first_time - 1e-6, last_time))
+        times = storyboard.keyframes[first:stop]
+        # One mark per group of close key frames; the groups do not depend on the scrolling
+        _, kept = np.unique((times * self._zoom / KEYFRAME_SPACING).astype(int), return_index=True)
+        for time in times[kept]:
+            x = body.left() + (time - in_point) * self._zoom
+            painter.drawPolygon(QPolygonF([QPointF(x, y - 4), QPointF(x + 4, y), QPointF(x, y + 4),
+                                           QPointF(x - 4, y)]))
 
     def _paint_waveform(self, painter: QPainter, body: QRectF, clip: Clip, in_point: float) -> None:
         """Draw the loudness of the sound along the clip (with its volume and fades)."""
