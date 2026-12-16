@@ -50,6 +50,28 @@ class _SnapshotCommand(QUndoCommand):
         self._controller._restore(self._after)
 
 
+class _RemoveMediaCommand(QUndoCommand):
+    """Undoable removal of a media from the library.
+
+    It is in the same history as the edits: the clips deleted before the removal
+    cannot come back without their media.
+    """
+
+    def __init__(self, controller: ProjectController, media: Media):
+        super().__init__("Retirer un média")
+        self._controller = controller
+        self._media = media
+        self._index = controller.project.media.index(media)
+
+    def undo(self):
+        self._controller.project.media.insert(self._index, self._media)
+        self._controller._on_library_edited()
+
+    def redo(self):
+        self._controller.project.media.remove(self._media)
+        self._controller._on_library_edited()
+
+
 class _ImportSignals(QObject):
     finished = Signal(object, object, object, object)  # task, media, preview, waveform
     failed = Signal(object, str)  # task, reason
@@ -325,7 +347,7 @@ class ProjectController(QObject):
 
     def _on_storyboard_finished(self, task, storyboard) -> None:
         self._storyboard_tasks.discard(task)
-        if storyboard is None or task.generation != self._generation or not self.project.get_media(task.media.id):
+        if storyboard is None or task.generation != self._generation:
             return
         self.storyboards[task.media.id] = storyboard
         self.storyboards_changed.emit()
@@ -343,18 +365,17 @@ class ProjectController(QObject):
             self.import_errors.emit(errors)
 
     def remove_media(self, media_id: str) -> None:
-        """Remove a media from the library (only if no clip uses it)."""
-        if self.project is None:
+        """Remove a media from the library (only if no clip uses it). Undoable."""
+        media = self.project.get_media(media_id) if self.project else None
+        if media is None:
             return
         if self.project.is_media_used(media_id):
             self.message.emit("Ce média est utilisé dans la trame : supprimez d'abord ses clips.")
             return
-        self.project.media = [media for media in self.project.media if media.id != media_id]
-        self.previews.pop(media_id, None)
-        self.waveforms.pop(media_id, None)
-        self.storyboards.pop(media_id, None)
-        self.audio_store.discard(media_id)
-        self._mark_dirty()
+        # Its thumbnail and its sound are kept until the project is closed, in case of an undo
+        self.undo_stack.push(_RemoveMediaCommand(self, media))
+
+    def _on_library_edited(self) -> None:
         self.media_changed.emit()
         self.project_changed.emit()
 
