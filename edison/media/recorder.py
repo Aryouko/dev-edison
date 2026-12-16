@@ -23,6 +23,9 @@ logger = logging.getLogger(__name__)
 SOUND_SERVERS = {"pipewire", "pulse"}  # devices through which Linux shares the microphone between applications
 
 
+SILENCE = 0.01  # loudness, from 0 to 1
+
+
 class RecordingError(Exception):
     """The microphone cannot be used, with a message for the user."""
 
@@ -74,6 +77,11 @@ class _Take:
         except OSError as error:
             logger.exception("Cannot write %s", self.path)
             self.error = f"Le fichier n'a pas pu être écrit ({error.strerror})."
+
+    @property
+    def is_quiet(self) -> bool:
+        """True if almost nothing was captured: the microphone is probably muted."""
+        return self.peak < SILENCE
 
     def close(self) -> None:
         self.blocks.put(None)

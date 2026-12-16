@@ -44,6 +44,7 @@ class HeaderBar(QWidget):
         self.status_label = QLabel()
         self.status_label.setObjectName("Muted")
         self.record_audio_button = self._record_button("microphone", "REC audio", "Enregistrer une voix-off au micro")
+        self.record_video_button = self._record_button("camera", "REC vidéo", "Filmer la webcam ou l'écran")
         self.recording_label = QLabel("●  Enregistrement")
         self.recording_label.setObjectName("Recording")
         self.recording_label.hide()
@@ -61,6 +62,7 @@ class HeaderBar(QWidget):
         layout.addSpacing(8)
         layout.addWidget(self.recording_label)
         layout.addWidget(self.record_audio_button)
+        layout.addWidget(self.record_video_button)
 
     @staticmethod
     def _record_button(icon: str, text: str, tooltip: str) -> QToolButton:
@@ -107,7 +109,9 @@ class MainWindow(QMainWindow):
         self.home.browse_requested.connect(self.open_project)
         self.editor = EditorPage(self.controller, self.player)
         self.header.record_audio_button.clicked.connect(self.editor.record_voice)
+        self.header.record_video_button.clicked.connect(self.editor.record_video)
         self.editor.tool_changed.connect(self.header.record_audio_button.setDisabled)
+        self.editor.tool_changed.connect(self.header.record_video_button.setDisabled)
         self.editor.recording_changed.connect(self.header.set_recording)
         self.stack = QStackedWidget()
         self.stack.addWidget(self.home)
@@ -180,6 +184,7 @@ class MainWindow(QMainWindow):
         project = self.controller.project
         in_project = project is not None and self.stack.currentWidget() is self.editor
         self.header.record_audio_button.setVisible(in_project)
+        self.header.record_video_button.setVisible(in_project)
         self.header.project_label.setVisible(in_project)  # hidden on the home page: "Fichier" follows the title
         if not in_project:
             self.header.status_label.setText("")

@@ -1,5 +1,7 @@
 """Editing page: Import/Export tabs, render area and timeline."""
 
+import logging
+
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QSplitter, QStackedWidget,
@@ -11,6 +13,8 @@ from edison.ui.layer_editor import LayerEditorView
 from edison.ui.preview import PreviewPanel
 from edison.ui.record_panel import RecordPanel, VoicePanel
 from edison.ui.timeline import TimelinePanel
+
+logger = logging.getLogger(__name__)
 
 
 class _Toast(QLabel):
@@ -165,6 +169,17 @@ class EditorPage(QWidget):
         """Open the settings of the voice-over."""
         self._player.pause()
         self._open_tool(VoicePanel(self._controller, self._player))
+
+    def record_video(self) -> None:
+        """Open the settings of the recording of the webcam or of the screen."""
+        try:
+            from edison.ui.camera_panel import CameraPanel  # loads Qt Multimedia only when it is needed
+        except ImportError:
+            logger.exception("Qt Multimedia unavailable")
+            self._controller.message.emit("L'enregistrement vidéo n'est pas disponible sur cet ordinateur.")
+            return
+        self._player.pause()
+        self._open_tool(CameraPanel(self._controller, self._player))
 
     def _on_tool_finished(self) -> None:
         self.side_panel.close_tool()
