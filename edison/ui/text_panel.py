@@ -1,17 +1,16 @@
-"""Text pop-up: content and style of a text clip, with live preview."""
+"""Text panel: content and style of a text clip, with live preview."""
 
-import copy
 from dataclasses import replace
 
-from PySide6.QtCore import QPoint, Qt, QTimer, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QColorDialog, QDialog, QFormLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
-                               QVBoxLayout)
+from PySide6.QtWidgets import QColorDialog, QFormLayout, QLabel, QPlainTextEdit, QPushButton
 
 from edison.effects import Param
 from edison.model.project import TextContent
 from edison.render.text import FONTS
-from edison.ui.effects_dialog import PREVIEW_DELAY_MS, ParamEditor
+from edison.ui.effects_panel import ParamEditor
+from edison.ui.tool_panel import ToolPanel
 
 PARAMS = (
     Param("font", "Police", "poppins_bold", choices=tuple((key, name) for key, (name, _) in FONTS.items())),
@@ -51,17 +50,13 @@ class _ColorButton(QPushButton):
             self.set_color(color)
 
 
-class TextDialog(QDialog):
+class TextPanel(ToolPanel):
     """Write a text and choose its style; the render area shows the result while typing.
 
     Parameters
     ----------
-    parent : QWidget
-        Parent window.
-    player : Player
-        Player showing the preview.
-    project : Project
-        Current project (never modified by the dialog).
+    player, project
+        See :class:`ToolPanel`.
     preview : callable
         ``preview(project_copy, text)`` puts the text in a copy of the project.
     commit : callable
@@ -70,27 +65,19 @@ class TextDialog(QDialog):
         Text to modify (a new text if not given).
     """
 
-    def __init__(self, parent, player, project, preview, commit, text: TextContent | None = None):
-        super().__init__(parent)
-        self._player = player
-        self._project = project
+    def __init__(self, player, project, preview, commit, text: TextContent | None = None, parent=None):
+        super().__init__(player, project, "Modifier le texte" if text else "Ajouter un texte",
+                         "Appliquer" if text else "Ajouter", parent)
         self._preview_function = preview
         self._commit = commit
         self._original = text or TextContent("Votre texte")
-        self._timer = QTimer(self, singleShot=True, interval=PREVIEW_DELAY_MS)
-        self._timer.timeout.connect(self._update_preview)
-        self.setWindowTitle("Texte")
-        self.setMinimumWidth(420)
-
-        title = QLabel("Modifier le texte" if text else "Ajouter un texte")
-        title.setObjectName("DialogTitle")
         self.edit = QPlainTextEdit(self._original.content)
         self.edit.setTabChangesFocus(True)
-        self.edit.setFixedHeight(90)
+        self.edit.setFixedHeight(76)
         self.edit.selectAll()
         self.edit.textChanged.connect(self._on_changed)
         form = QFormLayout()
-        form.setSpacing(12)
+        form.setSpacing(10)
         self.editors = {}
         for param in PARAMS:
             editor = ParamEditor(param, param.clamp(getattr(self._original, param.name)))
@@ -105,26 +92,12 @@ class TextDialog(QDialog):
         hint = QLabel("Après validation, déplacez et redimensionnez le texte directement dans la zone de rendu.")
         hint.setObjectName("Muted")
         hint.setWordWrap(True)
-        cancel = QPushButton("Annuler")
-        cancel.clicked.connect(self.reject)
-        self.apply_button = QPushButton("Appliquer" if text else "Ajouter")
-        self.apply_button.setObjectName("Primary")
-        self.apply_button.clicked.connect(self.accept)
-        footer = QHBoxLayout()
-        footer.addStretch()
-        footer.addWidget(cancel)
-        footer.addWidget(self.apply_button)
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 20, 22, 18)
-        layout.setSpacing(12)
-        layout.addWidget(title)
-        layout.addWidget(self.edit)
-        layout.addLayout(form)
-        layout.addWidget(hint)
-        layout.addLayout(footer)
-        self.edit.setFocus()
-        self._update_preview()
+        self.content.addWidget(self.edit)
+        self.content.addLayout(form)
+        self.content.addWidget(hint)
+        self.content.addStretch()
+        self.setFocusProxy(self.edit)  # the text can be typed at once
+        self.update_preview()
 
     def value(self) -> TextContent:
         """Text and style currently chosen."""
@@ -132,28 +105,15 @@ class TextDialog(QDialog):
                        **{name: editor.value() for name, editor in self.editors.items()})
 
     def _on_changed(self) -> None:
-        self.apply_button.setEnabled(bool(self.value().content.strip()))
-        self._timer.start()
+        self.confirm_button.setEnabled(bool(self.value().content.strip()))
+        self.schedule_preview()
 
-    def _update_preview(self) -> None:
+    def build_preview(self, project) -> bool:
         text = self.value()
-        if text.content.strip():
-            preview = copy.deepcopy(self._project)
-            self._preview_function(preview, text)
-            self._player.set_preview(preview)
+        if not text.content.strip():
+            return False
+        self._preview_function(project, text)
+        return True
 
-    def done(self, result: int) -> None:
-        """Every way of closing the dialog goes through here."""
-        self._timer.stop()
-        self._player.set_preview(None)
-        if result == QDialog.DialogCode.Accepted:
-            self._commit(self.value())
-        super().done(result)
-
-    @classmethod
-    def run(cls, parent, *args, **kwargs) -> None:
-        """Open the dialog over the Import/Export area, so that the render area stays visible."""
-        dialog = cls(parent, *args, **kwargs)
-        dialog.adjustSize()
-        dialog.move(parent.window().mapToGlobal(QPoint(24, 90)))
-        dialog.exec()
+    def commit(self) -> None:
+        self._commit(self.value())

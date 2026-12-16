@@ -55,11 +55,20 @@ class LayerEditorView(VideoView):
         self._controller = controller
         self._player = player
         self._drag: _Drag | None = None
+        self._locked = False  # the settings of a tool are open
         self._guides: list[tuple[str, float]] = []  # snapping lines shown while dragging ("x" or "y", value)
         self.setMouseTracking(True)
         controller.selection_changed.connect(self.update)
         controller.project_changed.connect(self.update)
         player.position_changed.connect(self.update)
+        player.playing_changed.connect(self.update)
+
+    def set_locked(self, locked: bool) -> None:
+        """Only show the picture, without frame nor handles (while a tool shows its preview)."""
+        self._locked = locked
+        self.unsetCursor()
+        self.setToolTip("")
+        self.update()
 
     # ================================================================ geometry
     def _project(self) -> Project | None:
@@ -125,7 +134,7 @@ class LayerEditorView(VideoView):
 
     # =================================================================== mouse
     def _editable(self) -> bool:
-        return not self._empty and self._controller.project is not None
+        return not self._locked and not self._empty and self._controller.project is not None
 
     def mousePressEvent(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton or not self._editable():
@@ -264,8 +273,8 @@ class LayerEditorView(VideoView):
     # ================================================================ painting
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
-        target = self._target() if self._editable() else None
-        if target is None:
+        target = self._target() if self._editable() and not self._player.playing else None
+        if target is None:  # nothing hides the picture during the playback
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)

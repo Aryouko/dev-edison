@@ -38,6 +38,7 @@ _PATHS = {
             '<path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
     "fade": '<path d="M3 19L9 6h6l6 13"/>',
     "folder": '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+    "chevron-left": '<path d="M15 6l-6 6 6 6"/>',
     "chevron-down": '<path d="M6 9l6 6 6-6"/>',
     "export": '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
     "sort": '<path d="M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4"/>',

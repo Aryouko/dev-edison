@@ -254,6 +254,7 @@ class ImportPanel(QWidget):
         layout.addWidget(hint)
 
         controller.media_changed.connect(self.refresh)
+        controller.project_closed.connect(self.refresh)  # no tile of a closed project is drawn
         controller.import_progress.connect(self._on_import_progress)
         controller.import_errors.connect(self._show_import_errors)
         self._update_sort_label()

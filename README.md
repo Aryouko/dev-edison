@@ -51,7 +51,7 @@ Les médias de test (`tests/assets/`) sont courts et légers.
 | Annuler / rétablir | Ctrl+Z / Ctrl+Y |
 | Lecture / pause | Espace |
 | Image précédente / suivante | ← / → |
-| Animer un effet vidéo | Dans la pop-up des effets, le losange à côté d'un réglage ajoute une keyframe au curseur ; déplacez le curseur dans la barre du clip, changez la valeur, et ainsi de suite. Losanges blancs sur le clip dans la trame |
+| Animer un effet vidéo | Dans les réglages de l'effet, le losange à côté d'un réglage ajoute une keyframe au curseur ; déplacez le curseur dans la barre du clip, changez la valeur, et ainsi de suite. Losanges blancs sur le clip dans la trame |
 | Images clés du fichier (keyframes) | Losanges jaunes en bas des clips vidéo, sous les miniatures |
 | Zoom de la trame | Ctrl + molette (la molette seule fait défiler) |
 | Effets | Bouton « Effet » (Ctrl+E) ou clic droit « Effet… » sur un clip ; sans sélection, l'effet est ajouté sur la piste d'effets et s'applique à toute l'image |
@@ -91,7 +91,7 @@ edison/
 
 ### Ajouter un effet
 
-Une classe décorée par `@register` dans `edison/effects/video.py` (ou `audio.py`) : la pop-up
+Une classe décorée par `@register` dans `edison/effects/video.py` (ou `audio.py`) : le panneau
 génère les réglages à partir des `Param`, et `tests/test_effects.py` teste chaque effet automatiquement.
 Quand une bibliothèque fournit l'effet, il suffit de donner ses options :
 

@@ -35,7 +35,7 @@ class _Toast(QLabel):
 
 
 class _SidePanel(QFrame):
-    """Top left area with the "Import" and "Export" tabs."""
+    """Top left area: the "Import" and "Export" tabs, or the settings of the tool being used."""
 
     def __init__(self, controller, parent=None):
         super().__init__(parent)
@@ -60,14 +60,32 @@ class _SidePanel(QFrame):
             group.addButton(button, index)
             tabs.addWidget(button)
         group.idClicked.connect(stack.setCurrentIndex)
-        top = QHBoxLayout()
-        top.addWidget(tab_bar)
-        top.addStretch()
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 14, 14, 12)
-        layout.setSpacing(10)
-        layout.addLayout(top)
-        layout.addWidget(stack, 1)
+        self._tabs = QWidget()
+        tabs_layout = QVBoxLayout(self._tabs)
+        tabs_layout.setContentsMargins(0, 0, 0, 0)
+        tabs_layout.setSpacing(10)
+        tabs_layout.addWidget(tab_bar, 0, Qt.AlignmentFlag.AlignLeft)
+        tabs_layout.addWidget(stack, 1)
+        self.tool = None  # ToolPanel currently shown
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(14, 14, 14, 12)
+        self._layout.addWidget(self._tabs)
+
+    def show_tool(self, tool) -> None:
+        """Replace the tabs by the settings of a tool."""
+        self.tool = tool
+        self._tabs.hide()
+        self._layout.addWidget(tool)
+        tool.show()
+        tool.setFocus()
+
+    def close_tool(self) -> None:
+        """Show the tabs again."""
+        self._layout.removeWidget(self.tool)
+        self.tool.hide()
+        self.tool.deleteLater()
+        self.tool = None
+        self._tabs.show()
 
 
 class EditorPage(QWidget):
@@ -112,6 +130,8 @@ class EditorPage(QWidget):
         layout.setContentsMargins(10, 10, 10, 10)
         layout.addWidget(main)
 
+        self.timeline_panel.tool_opened.connect(self._open_tool)
+        controller.project_closed.connect(self._cancel_tool)
         self._toast = _Toast(self)
         controller.message.connect(self._toast.show_message)
         self._add_shortcut(Qt.Key.Key_Space, player.toggle)
@@ -124,6 +144,26 @@ class EditorPage(QWidget):
         action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         action.triggered.connect(slot)
         self.addAction(action)
+
+    def _open_tool(self, tool) -> None:
+        """Show the settings of a tool; until it is closed, the project can only be played."""
+        self._cancel_tool()
+        tool.finished.connect(self._on_tool_finished)
+        self._lock(True)
+        self.side_panel.show_tool(tool)
+
+    def _on_tool_finished(self) -> None:
+        self.side_panel.close_tool()
+        self._lock(False)
+        self.timeline_panel.timeline.setFocus()
+
+    def _cancel_tool(self) -> None:
+        if self.side_panel.tool is not None:
+            self.side_panel.tool.reject()
+
+    def _lock(self, locked: bool) -> None:
+        self.timeline_panel.set_locked(locked)
+        self.preview.view.set_locked(locked)
 
     @property
     def export_panel(self) -> "ExportPanel":

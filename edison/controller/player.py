@@ -5,7 +5,7 @@
 * Sound is mixed by :func:`mix_audio` inside the ``sounddevice`` callback.
 * Both threads read a copy of the project, refreshed after every change,
   so the interface can edit the project while they read it.
-* The effects pop-up can show a temporary version of the project
+* The effects panel can show a temporary version of the project
   (:meth:`Player.set_preview`) without changing the real one.
 """
 
@@ -107,7 +107,7 @@ class Player(QObject):
         super().__init__(parent)
         self._controller = controller
         self._snapshot = None  # copy of the project
-        self._preview = None  # temporary project shown by the effects pop-up
+        self._preview = None  # temporary project shown by the effects panel
         self._current = None  # what is played: the preview if any, else the copy
         self._position = 0.0
         self._playing = False
