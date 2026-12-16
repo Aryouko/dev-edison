@@ -5,7 +5,7 @@
 * Sound is mixed by :func:`mix_audio` inside the ``sounddevice`` callback.
 * Both threads read a copy of the project, refreshed after every change,
   so the interface can edit the project while they read it.
-* The effects pop-up can show a temporary version of the project
+* The effects panel can show a temporary version of the project
   (:meth:`Player.set_preview`) without changing the real one.
 """
 
@@ -107,9 +107,10 @@ class Player(QObject):
         super().__init__(parent)
         self._controller = controller
         self._snapshot = None  # copy of the project
-        self._preview = None  # temporary project shown by the effects pop-up
+        self._preview = None  # temporary project shown by the effects panel
         self._current = None  # what is played: the preview if any, else the copy
         self._position = 0.0
+        self._range: tuple[float, float] | None = None  # part played while the settings of a tool are open
         self._playing = False
         self._volume = 1.0
         self._muted = False
@@ -167,11 +168,15 @@ class Player(QObject):
             self.play()
 
     def play(self) -> None:
-        """Start playback from the current position (from the start if at the end)."""
-        if self._playing or self.duration <= 0:
+        """Start playback from the current position (from the start if at the end).
+
+        With a range (see :meth:`set_range`), only this part is played.
+        """
+        start, end = self._played_part()
+        if self._playing or end <= start:
             return
-        if self._position >= self.duration - 1e-3:
-            self._position = 0.0
+        if not start - 1e-3 <= self._position < end - 1e-3:
+            self._position = start
         self._playing = True
         self._restart_clock()
         self._start_audio()
@@ -214,6 +219,16 @@ class Player(QObject):
         self._muted = muted
         self.volume_changed.emit()
 
+    def set_range(self, start: float | None, end: float = 0.0) -> None:
+        """Only play between two times (None: the whole montage). The cursor can still be moved anywhere."""
+        self._range = None if start is None else (start, end)
+
+    def _played_part(self) -> tuple[float, float]:
+        if self._range is None:
+            return 0.0, self.duration
+        start, end = self._range
+        return start, min(end, self.duration) - 0.5 / self.fps  # stops on the last picture of the part
+
     def set_preview(self, project) -> None:
         """Play a temporary version of the project (None goes back to the real project).
 
@@ -239,8 +254,9 @@ class Player(QObject):
 
     def _tick(self) -> None:
         position = self._position_start + time.perf_counter() - self._clock_start
-        if position >= self.duration:
-            self._position = self.duration
+        _, end = self._played_part()
+        if position >= end:
+            self._position = end
             self.pause()
         else:
             self._position = position
@@ -308,6 +324,7 @@ class Player(QObject):
     def _on_project_closed(self) -> None:
         self.pause()
         self._snapshot = self._preview = self._current = None
+        self._range = None
         self._worker.set_project(None)
         self._position = 0.0
         self.duration_changed.emit()

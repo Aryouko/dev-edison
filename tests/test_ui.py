@@ -1,5 +1,6 @@
 """Interface tests with pytest-qt."""
 
+import locale
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ def window(qtbot, qapp, tmp_path):
     QSettings.setDefaultFormat(QSettings.Format.IniFormat)
     QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(tmp_path / "settings"))
     qapp.setStyleSheet(theme.stylesheet())
+    locale.setlocale(locale.LC_NUMERIC, "C")  # as in create_application
     main_window = MainWindow()
     yield main_window
     main_window.controller.close_project()  # otherwise closing asks to save the changes
@@ -145,42 +147,34 @@ def test_film_strip_and_key_frames_are_drawn_on_the_clip(qtbot, window):
     assert not controller.storyboards
 
 
-def test_text_is_added_then_modified_with_the_dialog(qtbot, window, monkeypatch):
+def test_text_is_added_then_modified_in_the_side_panel(qtbot, window):
     from PySide6.QtGui import QColor
 
-    from edison.ui.text_dialog import TextDialog
-
-    controller, panel = window.controller, window.editor.timeline_panel
+    controller, panel, side = window.controller, window.editor.timeline_panel, window.editor.side_panel
     controller.create_project("Texte")
     window._show_page(window.editor)
 
-    def answer(write, accept=True):
-        def fake_exec(dialog):
-            write(dialog)
-            dialog._update_preview()
-            assert controller.project.duration == duration_before  # only a copy is modified
-            dialog.accept() if accept else dialog.reject()
-        monkeypatch.setattr(TextDialog, "exec", fake_exec)
-
-    duration_before = 0
-    answer(lambda dialog: dialog.edit.setPlainText("Annulé"), accept=False)
     panel.text_action.trigger()
+    side.tool.edit.setPlainText("Annulé")
+    side.tool.update_preview()
+    assert controller.project.duration == 0 and window.player.duration == 5  # only a copy is modified
+    side.tool.reject()
+    assert side.tool is None
     assert controller.project.duration == 0 and window.player.duration == 0
 
-    def write(dialog):
-        dialog.edit.setPlainText("")
-        assert not dialog.apply_button.isEnabled()
-        dialog.edit.setPlainText("Bonjour")
-        assert dialog.apply_button.isEnabled()
-
-    answer(write)
     panel.text_action.trigger()
+    side.tool.edit.setPlainText("")
+    assert not side.tool.confirm_button.isEnabled()
+    side.tool.accept()  # refused: no text
+    assert side.tool is not None
+    side.tool.edit.setPlainText("Bonjour")
+    side.tool.confirm_button.click()
     (clip,) = controller.project.tracks_of("text")[0].clips
     assert clip.text.content == "Bonjour" and controller.selected_clips == {clip.id}
 
-    duration_before = controller.project.duration
-    answer(lambda dialog: dialog.editors["color"].set_color(QColor("#00ff00")))
     panel._on_clip_double_clicked(clip.id)
+    side.tool.editors["color"].set_color(QColor("#00ff00"))
+    side.tool.confirm_button.click()
     text = controller.project.find_clip(clip.id)[1].text
     assert (text.content, text.color) == ("Bonjour", "#00ff00")
     controller.undo_stack.undo()
@@ -282,9 +276,13 @@ def test_undo_keeps_the_size_given_by_the_first_video(qtbot, window):
     assert (project.width, project.height, project.fps) == (320, 180, 25)
 
 
-def test_effect_is_animated_with_the_dialog(qtbot, window, monkeypatch):
-    from edison.ui.effects_dialog import EffectsDialog
+def _choose(tool, name):
+    """Click on an effect of the list."""
+    item = next(tool._list.item(i) for i in range(tool._list.count()) if tool._list.item(i).text().startswith(name))
+    tool._list.itemClicked.emit(item)
 
+
+def test_effect_is_animated_in_the_side_panel(qtbot, window):
     controller, player, panel = window.controller, window.player, window.editor.timeline_panel
     controller.create_project("Animation")
     window._show_page(window.editor)
@@ -292,10 +290,10 @@ def test_effect_is_animated_with_the_dialog(qtbot, window, monkeypatch):
     controller.add_media_clip(image.id, 2.0)
     clip_id = next(iter(controller.selected_clips))
     controller.trim_clip(clip_id, "start", 1.0)  # the clip goes from 3 s to 7 s
-    monkeypatch.setattr(EffectsDialog, "exec", lambda dialog: script(dialog))
+    side = window.editor.side_panel
 
     def script(dialog):
-        dialog._list.setCurrentRow([dialog._list.item(i).text() for i in range(dialog._list.count())].index("Flou"))
+        _choose(dialog, "Flou")
         slider = dialog._editors["strength"]._slider
         dialog._go_to(0.0)
         slider.setValue(10)
@@ -314,9 +312,10 @@ def test_effect_is_animated_with_the_dialog(qtbot, window, monkeypatch):
         dialog._diamonds["strength"].click()
         dialog._diamonds["strength"].click()  # added then removed
         assert len(dialog._keyframes["strength"]) == 2
-        dialog._apply()
+        dialog.confirm_button.click()
 
     panel.open_effects()
+    script(side.tool)
     effect = controller.project.find_clip(clip_id)[1].effects[0]
     assert effect.keyframes == {"strength": [(1.0, 10.0), (pytest.approx(3.0), 90.0)]}  # times of the source
 
@@ -326,30 +325,176 @@ def test_effect_is_animated_with_the_dialog(qtbot, window, monkeypatch):
             dialog._go_to(time)
             dialog._diamonds["strength"].click()
         assert dialog._keyframes == {}
-        dialog._apply()
+        dialog.confirm_button.click()
 
     clip = controller.project.find_clip(clip_id)[1]
     panel._edit_effect(clip, clip.effects[0])
+    script(side.tool)
     effect = controller.project.find_clip(clip_id)[1].effects[0]
     assert effect.keyframes == {} and effect.params == {"strength": 90}
     controller.undo_stack.undo()
     assert controller.project.find_clip(clip_id)[1].effects[0].keyframes
 
     def script(dialog):  # an effect without animated setting, and the audio effects, have no keyframe bar
-        dialog._list.setCurrentRow([dialog._list.item(i).text() for i in range(dialog._list.count())].index(
-            "Couleurs négatives"))
+        _choose(dialog, "Couleurs négatives")
         assert dialog._keyframe_panel.isHidden()
         dialog.reject()
 
     panel.open_effects()
+    script(side.tool)
     controller.clear_selection()
 
     def script(dialog):
         dialog._show_effect("blur")
         dialog._diamonds["strength"].click()
-        dialog._apply()
+        dialog.confirm_button.click()
 
     panel.open_effects()  # effect block
+    script(side.tool)
     (block,) = controller.project.tracks_of("effect")[0].clips
     assert list(block.effects[0].keyframes) == ["strength"]
     window.editor.timeline_panel.timeline.grab()
+
+
+def test_settings_do_not_hide_the_picture_and_lock_the_timeline(qtbot, window):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtWidgets import QApplication
+
+    controller, player, side = window.controller, window.player, window.editor.side_panel
+    panel, view = window.editor.timeline_panel, window.editor.preview.view
+    controller.create_project("Panneau")
+    window._show_page(window.editor)
+    window.resize(1100, 700)  # smallest window
+    window.show()
+    qtbot.waitExposed(window)
+    video = _import(qtbot, controller, "sample.mp4")
+    controller.add_media_clip(video.id, 0.0)
+    width = view.width()
+    panel.open_effects()
+    _choose(side.tool, "Correction de couleur")
+    QApplication.processEvents()
+    assert QApplication.activeModalWidget() is None
+    assert view.isVisible() and view.width() == width  # the picture keeps its place
+    assert not side._tabs.isVisible() and side.tool.confirm_button.isVisible()
+    assert not view._editable() and not panel.delete_action.isEnabled() and not panel.timeline._add_track.isEnabled()
+
+    # A click on the clip only moves the cursor
+    timeline, before = panel.timeline, controller.project.to_dict()
+    start = timeline._clip_rect(0, 1.0, 1.0).topLeft().toPoint() + QPoint(0, 20)
+    qtbot.mousePress(timeline, Qt.MouseButton.LeftButton, pos=start)
+    assert player.position == pytest.approx(1.0, abs=0.05)
+    qtbot.mouseMove(timeline, start + QPoint(20, 0))
+    qtbot.mouseRelease(timeline, Qt.MouseButton.LeftButton, pos=start + QPoint(20, 0))
+    assert player.position == pytest.approx(1.5, abs=0.05)
+    assert controller.project.to_dict() == before
+
+    side.tool._show_list()  # another effect can be chosen
+    assert player._preview is None and not side.tool.confirm_button.isVisible()
+    controller.close_project()  # closing the project closes the settings
+    assert side.tool is None and panel._locked is False and view._locked is False
+    assert side._tabs.isVisible() and panel.timeline._add_track.isEnabled()
+
+
+def test_space_is_typed_in_a_text_and_plays_elsewhere(qtbot, window):
+    from PySide6.QtCore import Qt
+
+    controller, player, side = window.controller, window.player, window.editor.side_panel
+    controller.create_project("Clavier")
+    window._show_page(window.editor)
+    window.show()
+    window.activateWindow()
+    qtbot.waitActive(window)
+    window.editor.timeline_panel.text_action.trigger()
+    edit = side.tool.edit
+    qtbot.waitUntil(edit.hasFocus)
+    for key in ("a", " ", "b"):
+        qtbot.keyClicks(edit, key)
+    qtbot.keyClick(edit, Qt.Key.Key_Left)
+    qtbot.keyClicks(edit, "c")
+    assert edit.toPlainText() == "a cb" and not player.playing
+    side.tool._play_button.click()
+    assert player.playing
+    qtbot.keyClick(edit, Qt.Key.Key_Escape)  # cancels
+    assert side.tool is None and not player.playing and controller.project.duration == 0
+
+
+def test_volume_is_heard_before_being_applied(qtbot, window):
+    controller, player, side = window.controller, window.player, window.editor.side_panel
+    controller.create_project("Volume")
+    window._show_page(window.editor)
+    sound = _import(qtbot, controller, "tone.wav")
+    controller.add_media_clip(sound.id, 0.0)
+    clip_id = next(iter(controller.selected_clips))
+    window.editor.timeline_panel._edit_volume(controller.project.find_clip(clip_id)[1], {clip_id})
+    side.tool.editor._slider.setValue(30)
+    qtbot.waitUntil(lambda: player._current.find_clip(clip_id)[1].volume == 0.3, timeout=2000)
+    assert controller.project.find_clip(clip_id)[1].volume == 1.0
+    side.tool.confirm_button.click()
+    assert controller.project.find_clip(clip_id)[1].volume == 0.3
+
+
+def test_choosing_an_applied_effect_modifies_it(qtbot, window):
+    controller, side, panel = window.controller, window.editor.side_panel, window.editor.timeline_panel
+    controller.create_project("Doublon")
+    window._show_page(window.editor)
+    image = _import(qtbot, controller, "image.png")
+    controller.add_media_clip(image.id, 0.0)
+    clip_id = next(iter(controller.selected_clips))
+    controller.add_effect({clip_id}, "blur", {"strength": 70}, {"strength": [(0, 10), (2, 70)]})
+    panel.open_effects()
+    _choose(side.tool, "Flou")
+    assert side.tool._keyframes == {"strength": [(0, 10), (2, 70)]}  # its settings, not the default ones
+    side.tool._show_list()
+    _choose(side.tool, "Saturation")
+    assert side.tool._keyframes == {}
+    _choose(side.tool, "Flou")
+    side.tool._go_to(2.0)
+    side.tool._editors["strength"]._slider.setValue(30)
+    side.tool.confirm_button.click()
+    (effect,) = controller.project.find_clip(clip_id)[1].effects
+    assert effect.keyframes == {"strength": [(0, 10), (2, 30)]}
+
+
+def test_preview_only_plays_the_selected_clip(qtbot, window):
+    controller, player = window.controller, window.player
+    side, panel = window.editor.side_panel, window.editor.timeline_panel
+    controller.create_project("Lecture")
+    window._show_page(window.editor)
+    video = _import(qtbot, controller, "sample.mp4")
+    for start in (0.0, 2.0, 4.0):
+        controller.add_media_clip(video.id, start)
+    middle = controller.project.tracks_of("video")[0].clips[1]
+    controller.select_clips([middle.id])
+    panel.open_effects()
+    _choose(side.tool, "Flou")
+    player.seek(middle.end - 0.2)
+    side.tool._play_button.click()
+    qtbot.waitUntil(lambda: not player.playing, timeout=3000)
+    assert middle.end - 0.05 < player.position < middle.end  # on its last picture
+
+    side.tool._play_button.click()  # at the end: starts again
+    assert player.playing and middle.start <= player.position < middle.start + 0.1
+    side.tool._play_button.click()
+    player.seek(middle.start + 1.0)
+    side.tool._play_button.click()  # in the middle: goes on
+    assert player.position == pytest.approx(middle.start + 1.0, abs=0.1)
+    side.tool._play_button.click()
+    player.seek(5.0)
+    side.tool._play_button.click()  # outside: goes back to the clip
+    assert player.position < middle.start + 0.1
+    side.tool.reject()
+    assert not player.playing
+
+    last = controller.project.tracks_of("video")[0].clips[2]
+    controller.select_clips([last.id])
+    panel.open_effects()
+    player.seek(last.end - 0.1)
+    side.tool._play_button.click()
+    qtbot.waitUntil(lambda: not player.playing, timeout=3000)
+    assert last.contains(player.position)  # its last picture, not the black one after the montage
+    side.tool.reject()
+
+    player.seek(middle.end - 0.1)
+    player.play()  # without settings, the whole montage is played
+    qtbot.waitUntil(lambda: player.position > middle.end + 0.1, timeout=3000)
+    player.pause()

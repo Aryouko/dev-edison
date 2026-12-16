@@ -148,3 +148,17 @@ for name, values in (("blur", {"strength": 33}), ("saturation", {"amount": 33}),
     if result.returncode == 77:
         pytest.skip("French locale not installed")
     assert result.returncode == 0, result.stderr
+
+
+def test_same_effect_is_never_applied_twice_to_a_clip(project, video_media, audio_media):
+    from edison.model.project import EffectInstance
+
+    first, _ = editing.add_media(project, video_media, 0.0)
+    second, _ = editing.add_media(project, video_media, 5.0)
+    editing.add_effect(project, {first.id}, "blur", {"strength": 10}, {"strength": [(0, 0), (1, 50)]})
+    editing.add_effect(project, {first.id}, "negative", {})
+    first.effects.append(EffectInstance("old", "blur", {"strength": 5}))  # project made before this rule
+    editing.add_effect(project, {first.id, second.id}, "blur", {"strength": 80})
+    assert [(e.type, e.params, e.keyframes) for e in first.effects] == [
+        ("blur", {"strength": 80}, {}), ("negative", {}, {})]  # replaced, at the same place
+    assert [e.type for e in second.effects] == ["blur"]

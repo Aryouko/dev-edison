@@ -24,11 +24,11 @@ from edison.model.project import (AUDIO, EFFECT, IMAGE, TEXT, VIDEO, Clip, Effec
                                   shifted_keyframes)
 from edison.render.renderer import gain_envelope
 from edison.ui import icons, theme
-from edison.ui.dialogs import VolumeDialog
-from edison.ui.effects_dialog import EffectsDialog
+from edison.ui.effects_panel import EffectsPanel
 from edison.ui.import_panel import MEDIA_MIME
-from edison.ui.text_dialog import TextDialog
 from edison.ui.painting import draw_cover, draw_pixmap, rounded, to_qimage
+from edison.ui.text_panel import TextPanel
+from edison.ui.volume_panel import VolumePanel
 from edison.utils import format_time
 
 HEADER_WIDTH = 132
@@ -43,6 +43,8 @@ MIN_ZOOM, MAX_ZOOM = 4.0, 800.0  # pixels per second
 TAIL_SECONDS = 30.0  # scrollable space after the last clip
 RULER_STEPS = (0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600)
 KEYFRAME_SPACING = 9  # pixels; key frames closer than this share one mark
+WHEEL_HINT = "Molette : défiler   •   Ctrl + molette : zoomer"
+LOCKED_HINT = "Réglages en cours : cliquez dans la trame pour déplacer le curseur"
 PICTURES = (VIDEO, TEXT)  # kinds of tracks whose clips receive the video effects
 TRACK_ICONS = {TEXT: "text", VIDEO: "video", AUDIO: "audio", EFFECT: "sparkles"}
 
@@ -101,6 +103,7 @@ class TimelineWidget(QWidget):
         self._scroll_x = 0
         self._scroll_y = 0
         self._playhead = 0.0
+        self._locked = False  # the settings of a tool are open: only the cursor can be moved
         self._drag: _Drag | None = None
         self._drop: _Drop | None = None
         self._film: dict[str, list[QPixmap]] = {}  # media id -> pictures drawn on its clips
@@ -135,6 +138,12 @@ class TimelineWidget(QWidget):
     @property
     def project(self):
         return self._controller.project
+
+    def set_locked(self, locked: bool) -> None:
+        """While locked, the clips cannot be changed: a click anywhere moves the playhead."""
+        self._locked = locked
+        self._add_track.setEnabled(not locked)
+        self.unsetCursor()
 
     def set_playhead(self, time: float, follow: bool = False) -> None:
         """Move the playhead; with ``follow``, scroll to keep it visible (playback)."""
@@ -256,6 +265,11 @@ class TimelineWidget(QWidget):
         if self.project is None:
             return
         position = event.position()
+        if self._locked:
+            if event.button() == Qt.MouseButton.LeftButton and position.x() >= HEADER_WIDTH:
+                self._drag = _Drag("seek")
+                self.seek_requested.emit(self._time_at(position.x()))
+            return
         hit = self._hit_test(position)
         if event.button() == Qt.MouseButton.RightButton:
             if hit.clip is not None and hit.area != "junction":
@@ -322,6 +336,8 @@ class TimelineWidget(QWidget):
         self.update()
 
     def mouseDoubleClickEvent(self, event) -> None:
+        if self._locked:
+            return
         hit = self._hit_test(event.position())
         if event.button() == Qt.MouseButton.LeftButton and hit.clip is not None and hit.area in ("clip", "edge"):
             self.clip_double_clicked.emit(hit.clip.id)
@@ -331,6 +347,10 @@ class TimelineWidget(QWidget):
             self.unsetCursor()
 
     def _update_cursor(self, hit: _Hit) -> None:
+        if self._locked:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.setToolTip("")
+            return
         cursors = {
             "edge": Qt.CursorShape.SizeHorCursor,
             "junction": Qt.CursorShape.SplitHCursor,
@@ -773,10 +793,13 @@ class TimelineWidget(QWidget):
 class TimelinePanel(QWidget):
     """Toolbar and timeline, with the clip context menus."""
 
+    tool_opened = Signal(QWidget)  # ToolPanel to show in the side panel
+
     def __init__(self, controller, player, parent=None):
         super().__init__(parent)
         self._controller = controller
         self._player = player
+        self._locked = False
 
         self.undo_action = QAction(icons.icon("undo", size=16), "Annuler", self)
         self.undo_action.setShortcuts([QKeySequence.StandardKey.Undo])
@@ -806,7 +829,7 @@ class TimelinePanel(QWidget):
             self.cut_action: "Coupe le clip sélectionné à la position du curseur (Ctrl+K)",
             self.merge_action: "Fusionne deux clips collés quand la jonction est sélectionnée (Ctrl+M)",
             self.text_action: "Ajoute un texte à la position du curseur (Ctrl+T)",
-            self.effect_action: "Ouvre la pop-up des effets pour l'élément sélectionné ; sans sélection, "
+            self.effect_action: "Ouvre les effets pour l'élément sélectionné ; sans sélection, "
                                 "ajoute un effet sur la piste d'effets (Ctrl+E)",
         }
         toolbar = QHBoxLayout()
@@ -823,9 +846,9 @@ class TimelinePanel(QWidget):
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             toolbar.addWidget(button)
         toolbar.addStretch()
-        hint = QLabel("Molette : défiler   •   Ctrl + molette : zoomer")
-        hint.setObjectName("Muted")
-        toolbar.addWidget(hint)
+        self._hint = QLabel(WHEEL_HINT)
+        self._hint.setObjectName("Muted")
+        toolbar.addWidget(self._hint)
 
         hbar = QScrollBar(Qt.Orientation.Horizontal)
         vbar = QScrollBar(Qt.Orientation.Vertical)
@@ -858,7 +881,14 @@ class TimelinePanel(QWidget):
 
     def _on_position_changed(self, position: float) -> None:
         self.timeline.set_playhead(position, follow=self._player.playing)
-        self.cut_action.setEnabled(self._controller.can_cut(position))
+        self.cut_action.setEnabled(not self._locked and self._controller.can_cut(position))
+
+    def set_locked(self, locked: bool) -> None:
+        """Forbid the changes of the timeline while the settings of a tool are open."""
+        self._locked = locked
+        self.timeline.set_locked(locked)
+        self._hint.setText(LOCKED_HINT if locked else WHEEL_HINT)
+        self._update_actions()
 
     def _update_actions(self) -> None:
         stack = self._controller.undo_stack
@@ -871,23 +901,29 @@ class TimelinePanel(QWidget):
         self.merge_action.setEnabled(self._controller.can_merge())
         self.text_action.setEnabled(self._controller.project is not None)
         self.effect_action.setEnabled(self._controller.project is not None)
+        if self._locked:
+            for action in (self.undo_action, self.redo_action, self.delete_action, self.cut_action,
+                           self.merge_action, self.text_action, self.effect_action):
+                action.setEnabled(False)
 
     # ------------------------------------------------------------------ texts
     def add_text(self) -> None:
         """"Texte" tool: write a new text, placed at the cursor."""
         start = self._player.position
         self._player.pause()
-        TextDialog.run(self, self._player, self._controller.project,
-                       preview=lambda project, text: editing.add_text(project, start, text),
-                       commit=lambda text: self._controller.add_text(start, text))
+        self.tool_opened.emit(TextPanel(
+            self._player, self._controller.project, (start, start + editing.DEFAULT_TEXT_DURATION),
+            preview=lambda project, text: editing.add_text(project, start, text),
+            commit=lambda text: self._controller.add_text(start, text)))
 
     def _edit_text(self, clip: Clip) -> None:
         clip_id = clip.id
         self._player.pause()
         self._show_playhead_in([clip])
-        TextDialog.run(self, self._player, self._controller.project,
-                       preview=lambda project, text: editing.set_text(project, clip_id, text),
-                       commit=lambda text: self._controller.set_text(clip_id, text), text=clip.text)
+        self.tool_opened.emit(TextPanel(
+            self._player, self._controller.project, (clip.start, clip.end),
+            preview=lambda project, text: editing.set_text(project, clip_id, text),
+            commit=lambda text: self._controller.set_text(clip_id, text), text=clip.text))
 
     # ---------------------------------------------------------------- effects
     def _clips_of(self, kinds: tuple, clip_ids) -> list[Clip]:
@@ -923,29 +959,41 @@ class TimelinePanel(QWidget):
 
     def _add_effect_to_clips(self, clips: list[Clip], kind: str, effect_type: str | None = None) -> None:
         clip_ids = {clip.id for clip in clips}
-        values = None
-        if effect_type == FADE:
-            values = {"fade_in": clips[0].fade_in, "fade_out": clips[0].fade_out}
         self._show_playhead_in(clips)
         shown = next(clip for clip in clips if clip.contains(self._player.position))
-        EffectsDialog.run(
-            self, self._player, self._controller.project, kind, self._subject(clips),
+        self.tool_opened.emit(EffectsPanel(
+            self._player, self._controller.project, self._part(clips), kind, self._subject(clips),
             preview=lambda project, effect, params, keyframes: editing.add_effect(project, clip_ids, effect, params,
                                                                                   keyframes),
             commit=lambda effect, params, keyframes: self._controller.add_effect(clip_ids, effect, params, keyframes),
-            span=(shown.start, shown.duration), effect_type=effect_type, values=values)
+            span=(shown.start, shown.duration), effect_type=effect_type, applied=self._applied_effects(shown)))
+
+    @staticmethod
+    def _part(clips: list[Clip]) -> tuple[float, float]:
+        """Part of the timeline covered by clips: the one played while their settings are open."""
+        return min(clip.start for clip in clips), max(clip.end for clip in clips)
+
+    @staticmethod
+    def _applied_effects(clip: Clip) -> dict:
+        """Settings of the effects of a clip, ``{type: (values, keyframes counted from its start)}``."""
+        applied = {}
+        for effect in clip.effects:
+            applied.setdefault(effect.type, (effect.params, shifted_keyframes(effect.keyframes, -clip.in_point)))
+        if clip.fade_in or clip.fade_out:
+            applied[FADE] = ({"fade_in": clip.fade_in, "fade_out": clip.fade_out}, {})
+        return applied
 
     def _add_effect_block(self, start: float) -> None:
         subject = (f"Ajouté sur la piste d'effets à {format_time(start)}, pour "
                    f"{editing.DEFAULT_EFFECT_BLOCK_DURATION:.0f} s (tirez ses bords pour changer sa durée). "
                    "Il s'applique à toute l'image.")
         self._player.seek(start)
-        EffectsDialog.run(
-            self, self._player, self._controller.project, VIDEO, subject,
+        self.tool_opened.emit(EffectsPanel(
+            self._player, self._controller.project, (start, start + editing.DEFAULT_EFFECT_BLOCK_DURATION), VIDEO, subject,
             preview=lambda project, effect, params, keyframes: editing.add_effect_block(project, start, effect, params,
                                                                                         keyframes),
             commit=lambda effect, params, keyframes: self._controller.add_effect_block(start, effect, params, keyframes),
-            span=(start, editing.DEFAULT_EFFECT_BLOCK_DURATION))
+            span=(start, editing.DEFAULT_EFFECT_BLOCK_DURATION)))
 
     def _edit_effect(self, clip: Clip, effect: EffectInstance) -> None:
         plugin = get_effect(effect.type)
@@ -955,14 +1003,14 @@ class TimelinePanel(QWidget):
         self._show_playhead_in([clip])
         subject = "Bloc de la piste d'effets" if clip.is_effect_block else self._subject([clip])
         clip_id, effect_id = clip.id, effect.id
-        EffectsDialog.run(
-            self, self._player, self._controller.project, plugin.kind, subject,
+        self.tool_opened.emit(EffectsPanel(
+            self._player, self._controller.project, (clip.start, clip.end), plugin.kind, subject,
             preview=lambda project, _effect, params, keyframes: editing.update_effect(project, clip_id, effect_id,
                                                                                       params, keyframes),
             commit=lambda _effect, params, keyframes: self._controller.update_effect(clip_id, effect_id, params,
                                                                                      keyframes),
-            span=(clip.start, clip.duration), effect_type=effect.type, values=effect.params,
-            keyframes=shifted_keyframes(effect.keyframes, -clip.in_point), edit_mode=True)
+            span=(clip.start, clip.duration), effect_type=effect.type, edit_mode=True,
+            applied={effect.type: (effect.params, shifted_keyframes(effect.keyframes, -clip.in_point))}))
 
     def _on_clip_double_clicked(self, clip_id: str) -> None:
         found = self._controller.project.find_clip(clip_id)
@@ -1032,10 +1080,12 @@ class TimelinePanel(QWidget):
         reset.setEnabled(any(clip.rotation for clip in clips))
 
     def _edit_volume(self, clip: Clip, selection: set) -> None:
-        volume = VolumeDialog.ask(self, clip.volume)
-        if volume is not None:
-            audio_ids = {c.id for c in self._clips_of((AUDIO,), selection)}
-            self._controller.set_volume(audio_ids or {clip.id}, volume)
+        clips = self._clips_of((AUDIO,), selection) or [clip]
+        clip_ids = {c.id for c in clips}
+        self._show_playhead_in([clip])
+        self.tool_opened.emit(VolumePanel(
+            self._player, self._controller.project, self._part(clips), clip.volume, clip_ids,
+            commit=lambda volume: self._controller.set_volume(clip_ids, volume)))
 
     def _show_lane_menu(self, track_id: str, time: float, position: QPoint) -> None:
         track = self._controller.project.get_track(track_id)

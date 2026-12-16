@@ -522,7 +522,7 @@ def _check_text(text: TextContent) -> None:
 
 # --------------------------------------------------------------------- effects
 def add_effect(project: Project, clip_ids, effect_type: str, params: dict, keyframes: dict | None = None) -> None:
-    """Apply an effect to clips.
+    """Apply an effect to clips. A clip never has the same effect twice: its settings are replaced.
 
     ``keyframes`` are the animated parameters (see :class:`EffectInstance`), with times
     counted here from the beginning of each clip.
@@ -536,6 +536,11 @@ def add_effect(project: Project, clip_ids, effect_type: str, params: dict, keyfr
     for _, clip in group:
         if effect_type == FADE:
             set_fades(project, clip.id, params.get("fade_in", 0.0), params.get("fade_out", 0.0))
+            continue
+        existing = [effect for effect in clip.effects if effect.type == effect_type]
+        if existing:
+            update_effect(project, clip.id, existing[0].id, params, keyframes or {})
+            clip.effects = [effect for effect in clip.effects if effect not in existing[1:]]  # older projects
         else:
             clip.effects.append(EffectInstance(new_id(), effect_type, dict(params),
                                                shifted_keyframes(keyframes or {}, clip.in_point)))
