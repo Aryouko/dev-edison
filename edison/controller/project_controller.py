@@ -176,6 +176,7 @@ class ProjectController(QObject):
         self._storyboard_pool = QThreadPool(self)  # separate: a long video must not delay the imports
         self._storyboard_pool.setMaxThreadCount(1)
         self._storyboard_tasks: set[_StoryboardTask] = set()
+        self._readings: dict[_ImportTask, object] = {}  # recordings being read, and what to call then
         self._generation = 0  # results of imports started for a previous project are ignored
         self._errors: list[tuple[str, str]] = []
 
@@ -324,12 +325,19 @@ class ProjectController(QObject):
         if task.generation != self._generation:
             return
         if not task.reload:
-            if media.kind == VIDEO and not any(m.kind == VIDEO for m in self.project.media):
-                # The first video gives its size and frame rate to the project.
-                self.project.width, self.project.height = media.width - media.width % 2, media.height - media.height % 2
-                self.project.fps = media.fps or self.project.fps
-            self.project.media.append(media)
-            self._mark_dirty()
+            self._add_to_library(media)
+        self._show_media(media, preview, waveform)
+        self._report_errors()
+
+    def _add_to_library(self, media: Media) -> None:
+        if media.kind == VIDEO and not any(m.kind == VIDEO for m in self.project.media):
+            # The first video gives its size and frame rate to the project.
+            self.project.width, self.project.height = media.width - media.width % 2, media.height - media.height % 2
+            self.project.fps = media.fps or self.project.fps
+        self.project.media.append(media)
+        self._mark_dirty()
+
+    def _show_media(self, media: Media, preview, waveform) -> None:
         self.previews[media.id] = preview
         if waveform is not None:
             self.waveforms[media.id] = waveform
@@ -337,7 +345,35 @@ class ProjectController(QObject):
             self._start_storyboard(media)
         self.media_changed.emit()
         self.project_changed.emit()
-        self._report_errors()
+
+    def read_recording(self, path: str, done) -> None:
+        """Read a file recorded in Edison in the background, without adding it to the project.
+
+        ``done(result, error)`` is then called; ``result`` is ``(media, preview, waveform)``, the first
+        arguments of :meth:`add_recording`, or None if the file cannot be read.
+        """
+        task = _ImportTask(self._generation, path, None, self.audio_store)
+        task.signals.finished.connect(self._on_recording_read)
+        task.signals.failed.connect(self._on_recording_failed)
+        self._readings[task] = done
+        self._pool.start(task)
+
+    def _on_recording_read(self, task, media, preview, waveform) -> None:
+        self._readings.pop(task)((media, preview, waveform), "")
+
+    def _on_recording_failed(self, task, reason) -> None:
+        self._readings.pop(task)(None, reason)
+
+    def add_recording(self, media: Media, preview, waveform, place: tuple[float, float] | None = None) -> None:
+        """Add a recording to the library and, with ``place`` (start, skipped beginning), to the timeline."""
+        self._add_to_library(media)
+        self._show_media(media, preview, waveform)
+        if place is not None:
+            clips = self._edit("Ajouter un enregistrement", editing.add_recording, media, *place)
+            if clips:
+                self.select_clips([clip.id for clip in clips])
+        else:
+            self.message.emit("L'enregistrement est dans vos médias.")
 
     def _start_storyboard(self, media: Media) -> None:
         task = _StoryboardTask(self, media)

@@ -1,6 +1,6 @@
 """Editing page: Import/Export tabs, render area and timeline."""
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QSplitter, QStackedWidget,
                                QVBoxLayout, QWidget)
@@ -9,6 +9,7 @@ from edison.ui.export_panel import ExportPanel
 from edison.ui.import_panel import ImportPanel
 from edison.ui.layer_editor import LayerEditorView
 from edison.ui.preview import PreviewPanel
+from edison.ui.record_panel import RecordPanel, VoicePanel
 from edison.ui.timeline import TimelinePanel
 
 
@@ -91,9 +92,13 @@ class _SidePanel(QFrame):
 class EditorPage(QWidget):
     """Editing page."""
 
+    tool_changed = Signal(bool)  # a tool has been opened (True) or closed (False)
+    recording_changed = Signal(bool)
+
     def __init__(self, controller, player, parent=None):
         super().__init__(parent)
         self.setObjectName("Page")
+        self._controller = controller
         self._player = player
         self.side_panel = _SidePanel(controller)
         self.side_panel.setMinimumWidth(300)
@@ -131,7 +136,7 @@ class EditorPage(QWidget):
         layout.addWidget(main)
 
         self.timeline_panel.tool_opened.connect(self._open_tool)
-        controller.project_closed.connect(self._cancel_tool)
+        controller.project_closed.connect(self._interrupt_tool)
         self._toast = _Toast(self)
         controller.message.connect(self._toast.show_message)
         self._add_shortcut(Qt.Key.Key_Space, player.toggle)
@@ -149,13 +154,26 @@ class EditorPage(QWidget):
         """Show the settings of a tool; until it is closed, the project can only be played."""
         self._cancel_tool()
         tool.finished.connect(self._on_tool_finished)
+        if isinstance(tool, RecordPanel):
+            tool.recording_changed.connect(self.recording_changed)
         self._lock(True)
         self.side_panel.show_tool(tool)
+        self.tool_changed.emit(True)
+
+    def record_voice(self) -> None:
+        """Open the settings of the voice-over."""
+        self._player.pause()
+        self._open_tool(VoicePanel(self._controller, self._player))
 
     def _on_tool_finished(self) -> None:
         self.side_panel.close_tool()
         self._lock(False)
         self.timeline_panel.timeline.setFocus()
+        self.tool_changed.emit(False)
+
+    def _interrupt_tool(self) -> None:
+        if self.side_panel.tool is not None:
+            self.side_panel.tool.interrupt()
 
     def _cancel_tool(self) -> None:
         if self.side_panel.tool is not None:

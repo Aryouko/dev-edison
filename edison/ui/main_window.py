@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QIcon, QKeySequence
 from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMenu, QMenuBar,
                                QStackedWidget, QToolButton, QWidget)
@@ -12,7 +12,7 @@ from edison.controller.player import Player
 from edison.controller.project_controller import ProjectController
 from edison.controller.recent import delete_project, recent_projects
 from edison.model.project import ProjectFileError
-from edison.ui import messages
+from edison.ui import icons, messages, theme
 from edison.ui.dialogs import NameDialog
 from edison.ui.editor_page import EditorPage
 from edison.ui.home_page import HomePage
@@ -22,7 +22,7 @@ PROJECT_FILTER = f"Projets Edison (*{PROJECT_EXTENSION})"
 
 
 class HeaderBar(QWidget):
-    """Top bar: logo + title (back to the home page), project name, "Fichier" menu, save status."""
+    """Top bar: logo + title (back to the home page), project name, "Fichier" menu, save status, recording."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -43,6 +43,12 @@ class HeaderBar(QWidget):
         self.menu_bar.setNativeMenuBar(False)
         self.status_label = QLabel()
         self.status_label.setObjectName("Muted")
+        self.record_audio_button = self._record_button("microphone", "REC audio", "Enregistrer une voix-off au micro")
+        self.recording_label = QLabel("●  Enregistrement")
+        self.recording_label.setObjectName("Recording")
+        self.recording_label.hide()
+        self._blink = QTimer(self, interval=600)
+        self._blink.timeout.connect(self._on_blink)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 6, 18, 6)
         layout.setSpacing(8)
@@ -52,6 +58,30 @@ class HeaderBar(QWidget):
         layout.addWidget(self.menu_bar, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addStretch()
         layout.addWidget(self.status_label)
+        layout.addSpacing(8)
+        layout.addWidget(self.recording_label)
+        layout.addWidget(self.record_audio_button)
+
+    @staticmethod
+    def _record_button(icon: str, text: str, tooltip: str) -> QToolButton:
+        button = QToolButton()
+        button.setObjectName("ToolbarButton")
+        button.setIcon(icons.icon(icon, theme.DANGER, 18))
+        button.setText(text)
+        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        button.setToolTip(tooltip)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        return button
+
+    def set_recording(self, recording: bool) -> None:
+        """Show that a recording is in progress, wherever the user looks."""
+        self.recording_label.setVisible(recording)
+        self._on_blink(restart=True)
+        self._blink.start() if recording else self._blink.stop()
+
+    def _on_blink(self, restart: bool = False) -> None:
+        dot = "○" if not restart and self.recording_label.text().startswith("●") else "●"
+        self.recording_label.setText(f"{dot}  Enregistrement")
 
 
 class MainWindow(QMainWindow):
@@ -76,6 +106,9 @@ class MainWindow(QMainWindow):
         self.home.delete_project_requested.connect(self.delete_project)
         self.home.browse_requested.connect(self.open_project)
         self.editor = EditorPage(self.controller, self.player)
+        self.header.record_audio_button.clicked.connect(self.editor.record_voice)
+        self.editor.tool_changed.connect(self.header.record_audio_button.setDisabled)
+        self.editor.recording_changed.connect(self.header.set_recording)
         self.stack = QStackedWidget()
         self.stack.addWidget(self.home)
         self.stack.addWidget(self.editor)
@@ -146,6 +179,7 @@ class MainWindow(QMainWindow):
     def _update_header(self) -> None:
         project = self.controller.project
         in_project = project is not None and self.stack.currentWidget() is self.editor
+        self.header.record_audio_button.setVisible(in_project)
         self.header.project_label.setVisible(in_project)  # hidden on the home page: "Fichier" follows the title
         if not in_project:
             self.header.status_label.setText("")

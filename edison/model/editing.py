@@ -176,6 +176,20 @@ def add_media(project: Project, media: Media, start: float, hovered_track_id: st
     return clips
 
 
+def add_recording(project: Project, media: Media, start: float, skipped: float = 0.0) -> list[Clip]:
+    """Place a recording on the timeline, without its first ``skipped`` seconds.
+
+    They are only trimmed: they can be shown again by dragging the left edge of the clip.
+    """
+    clips = add_media(project, media, start)
+    skipped = min(skipped, media.duration - MIN_CLIP_DURATION)
+    if skipped > 0:
+        for clip in clips:
+            clip.in_point += skipped
+            clip.duration -= skipped
+    return clips
+
+
 def append_position(project: Project, media: Media) -> float:
     """Return the end of the first track able to receive ``media`` (used by double-click)."""
     track = next(iter(project.tracks_of(media.track_kind)), None)

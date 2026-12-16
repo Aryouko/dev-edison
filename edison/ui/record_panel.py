@@ -1,0 +1,370 @@
+"""Recording panels: what is common to every source, and the voice-over."""
+
+import logging
+from datetime import datetime
+from pathlib import Path
+
+from PySide6.QtCore import QFile, Qt, QTimer, Signal
+from PySide6.QtWidgets import QCheckBox, QLabel, QProgressBar, QPushButton
+
+from edison.config import recordings_dir
+from edison.media.recorder import AudioRecorder, RecordingError, input_devices
+from edison.model import editing
+from edison.ui import icons, theme
+from edison.ui.tool_panel import ToolPanel
+from edison.ui.widgets import ComboBox
+from edison.utils import format_time
+
+logger = logging.getLogger(__name__)
+
+COUNTDOWN = 3
+SILENCE = 0.01  # a recording which never goes over this level is probably a mistake
+
+READY, COUNTING, RECORDING, READING, RECORDED = range(5)
+
+
+def _throw_away(path: Path) -> None:
+    """Move a refused recording to the recycle bin, where it can still be found."""
+    if path.exists() and not QFile.moveToTrash(str(path)):
+        logger.warning("%s cannot be moved to the recycle bin: kept", path)
+
+
+class RecordPanel(ToolPanel):
+    """Countdown, recording, then listening before adding the result to the project.
+
+    A subclass adds its settings to ``self.content`` and implements :meth:`start_capture` and
+    :meth:`stop_capture`; the latter ends by calling :meth:`on_captured`.
+
+    Parameters
+    ----------
+    controller : ProjectController
+        Receives the recording.
+    player : Player
+        Plays the montage during the recording, and the result.
+    """
+
+    recording_changed = Signal(bool)
+
+    def __init__(self, controller, player, title: str, parent=None):
+        super().__init__(player, controller.project, None, title, "Ajouter", parent)
+        self._controller = controller
+        self._start = player.position  # place of the recording on the timeline
+        self._state = READY
+        self._path: Path | None = None
+        self._result = None  # (media, preview, waveform) once the file has been read
+        self._skipped = 0.0  # what was recorded before the beginning of the montage
+        self._remaining = 0
+
+        self.time_label = QLabel()
+        self.time_label.setObjectName("RecordTime")
+        self.time_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.record_button = QPushButton()
+        self.record_button.setMinimumHeight(40)
+        self.record_button.clicked.connect(self.toggle_recording)
+        self.play_along = QCheckBox("Lire le montage pendant l'enregistrement")
+        self.play_along.setChecked(True)
+        self.status = QLabel()
+        self.status.setObjectName("Muted")
+        self.status.setWordWrap(True)
+        self._countdown = QTimer(self, interval=1000)
+        self._countdown.timeout.connect(self._count)
+        player.position_changed.connect(self._on_position_changed)
+        self._set_state(READY)
+
+    # --------------------------------------------------- written by subclasses
+    def start_capture(self, path: Path) -> None:
+        """Start recording to ``path``. Raises :class:`RecordingError` if it is not possible."""
+        raise NotImplementedError
+
+    def stop_capture(self) -> None:
+        """Finish the file, then call :meth:`on_captured`."""
+        raise NotImplementedError
+
+    def new_path(self) -> Path:
+        """Return the file of the next recording."""
+        raise NotImplementedError
+
+    def ready_text(self) -> str:
+        """Explain what will be done."""
+        raise NotImplementedError
+
+    def update_inputs(self) -> None:
+        """Enable the settings according to :attr:`busy` (called when the state changes)."""
+
+    # ------------------------------------------------------------------ state
+    @property
+    def busy(self) -> bool:
+        """True from the countdown to the end of the recording."""
+        return self._state in (COUNTING, RECORDING)
+
+    def _set_state(self, state: int) -> None:
+        was_recording, self._state = self._state == RECORDING, state
+        texts = {READY: "Enregistrer", COUNTING: "Annuler le décompte", RECORDING: "Arrêter",
+                 READING: "Enregistrer", RECORDED: "Recommencer"}
+        self.record_button.setText(texts[state])
+        self.record_button.setIcon(icons.icon("stop" if self.busy else "record", theme.TEXT, 16))
+        self.record_button.setObjectName("" if state == RECORDED else "DangerPrimary")
+        self.record_button.style().unpolish(self.record_button)  # the style depends on the name
+        self.record_button.style().polish(self.record_button)
+        self.record_button.setEnabled(state != READING)
+        self.confirm_button.setEnabled(state == RECORDED)
+        self._play_button.setVisible(state == RECORDED)
+        self.play_along.setEnabled(state == READY)
+        if state == READY:
+            self.time_label.setText(format_time(0))
+        self.update_inputs()
+        if was_recording != (state == RECORDING):
+            self.recording_changed.emit(state == RECORDING)
+
+    def fail(self, message: str) -> None:
+        """Go back to the beginning and explain why."""
+        self._countdown.stop()
+        self._player.set_held(False)
+        self._player.pause()
+        self._set_state(READY)
+        self.status.setText(message)
+
+    def _on_position_changed(self, position: float) -> None:
+        """Until the recording starts, its place follows the cursor."""
+        if self._state == READY and not self._closed:
+            self._start = position
+            if self.record_button.isEnabled():  # otherwise a problem is being explained
+                self.status.setText(self.ready_text())
+
+    # -------------------------------------------------------------- recording
+    def toggle_recording(self) -> None:
+        """Main button: start the countdown, stop, or start again."""
+        if self._state == RECORDING:
+            self.stop_recording()
+        elif self._state == COUNTING:
+            self._countdown.stop()
+            self._player.set_held(False)
+            self._set_state(READY)
+            self.status.setText(self.ready_text())
+        elif self._state in (READY, RECORDED):
+            self._forget_take(_throw_away)
+            self._player.pause()
+            self._player.set_preview(None)
+            self._player.set_range(None)
+            self._player.seek(self._start)
+            self._player.set_held(True, silent=self.is_silent())
+            self._remaining = COUNTDOWN
+            self._set_state(COUNTING)
+            self.status.setText("Préparez-vous…")
+            self.time_label.setText(str(self._remaining))
+            self._countdown.start()
+
+    def is_silent(self) -> bool:
+        """True if the montage must not be heard: the microphone would record it."""
+        return True
+
+    def _count(self) -> None:
+        self._remaining -= 1
+        if self._remaining > 0:
+            self.time_label.setText(str(self._remaining))
+            return
+        self._countdown.stop()
+        self._path = self.new_path()
+        try:
+            self.start_capture(self._path)
+        except RecordingError as error:
+            self.fail(str(error))
+            return
+        self._set_state(RECORDING)
+        self.time_label.setText(format_time(0))
+        self.status.setText("Enregistrement en cours…")
+        # At the end of the montage, play() would start again from the beginning
+        if self.play_along.isChecked() and self._start < self._player.duration - 1 / self._player.fps:
+            self._player.play()
+
+    def stop_recording(self) -> None:
+        """Finish the recording and read its file."""
+        if self._state == RECORDING:
+            self._player.set_held(False)
+            self._player.pause()
+            self._set_state(READING)
+            self.status.setText("Lecture de l'enregistrement…")
+            self.stop_capture()
+
+    def on_captured(self, path: Path, skipped: float = 0.0) -> None:
+        """The file is complete. ``skipped`` seconds were recorded before the montage started
+        (negative: the recording started after it)."""
+        self._skipped = skipped if self.play_along.isChecked() else 0.0
+        if not self._closed:
+            self._controller.read_recording(str(path), self._on_read)
+
+    def _on_read(self, result, error: str) -> None:
+        if self._closed:
+            if result is not None:
+                self._controller.audio_store.discard(result[0].id)
+            return
+        if result is None:
+            self.fail(error)
+            return
+        self._result = result
+        duration = result[0].duration
+        self._set_state(RECORDED)
+        self.time_label.setText(format_time(duration))
+        self.status.setText("Écoutez le résultat, puis ajoutez-le ou recommencez.")
+        self.update_preview()
+        start = self._placement()[0] if self.play_along.isChecked() else 0.0
+        self._player.set_range(start, start + duration)
+        self._player.seek(start)
+
+    def _placement(self) -> tuple[float, float]:
+        """Return the start on the timeline and the beginning to hide."""
+        return self._start + max(0.0, -self._skipped), max(0.0, self._skipped)
+
+    # ----------------------------------------------------------------- result
+    def build_preview(self, project) -> bool:
+        if self._result is None:
+            return False
+        media = self._result[0]
+        project.media.append(media)
+        if self.play_along.isChecked():
+            editing.add_recording(project, media, *self._placement())
+        else:  # alone, as it goes to the library
+            for track in project.tracks:
+                track.clips.clear()
+            editing.add_recording(project, media, 0.0)
+        return True
+
+    def commit(self) -> None:
+        place = self._placement() if self.play_along.isChecked() else None
+        self._controller.add_recording(*self._result, place)
+
+    def _forget_take(self, remove) -> None:
+        if self._result is not None:
+            self._controller.audio_store.discard(self._result[0].id)
+            self._result = None
+        if self._path is not None:
+            remove(self._path)
+            self._path = None
+
+    # ---------------------------------------------------------------- closing
+    def reject(self) -> None:
+        """Escape and "Annuler": a recording in progress is only stopped, never lost by mistake."""
+        if self.busy:
+            self.toggle_recording()
+        else:
+            super().reject()
+            self._forget_take(_throw_away)
+
+    def interrupt(self) -> None:
+        """The project is being closed: the file of the recording is kept."""
+        self._countdown.stop()
+        if self._state == RECORDING:
+            self._closed = True  # the result will not be read
+            self.stop_capture()
+            self._closed = False
+            self._set_state(READING)
+        super().reject()
+        self._forget_take(lambda _path: None)
+
+    def _close(self) -> None:
+        self._countdown.stop()
+        self._player.set_held(False)
+        self._player.pause()
+        self._player.position_changed.disconnect(self._on_position_changed)
+        super()._close()
+        self._player.seek(self._start)
+
+
+class VoicePanel(RecordPanel):
+    """Record the microphone, while the montage is played (voice-over) or not."""
+
+    def __init__(self, controller, player, parent=None):
+        super().__init__(controller, player, "Enregistrer une voix-off", parent)
+        self._recorder = AudioRecorder()
+        self._played_at: float | None = None
+        self.microphones = ComboBox()
+        for device, name in input_devices():
+            self.microphones.addItem(name, device)
+        self.meter = QProgressBar()
+        self.meter.setObjectName("Meter")
+        self.meter.setRange(0, 100)
+        self.meter.setTextVisible(False)
+        self.headphones = QCheckBox("J'ai un casque : garder le son du montage")
+        self.headphones.setToolTip("Sans casque, le micro enregistrerait aussi le son du montage.")
+        self.play_along.toggled.connect(self._on_play_along)
+        label = QLabel("Micro")
+        label.setObjectName("Muted")
+        for widget in (label, self.microphones, self.meter, self.time_label, self.record_button, self.status,
+                       self.play_along, self.headphones):
+            self.content.addWidget(widget)
+        self.content.addStretch()
+        self._poll = QTimer(self, interval=50)
+        self._poll.timeout.connect(self._update_level)
+        self.microphones.currentIndexChanged.connect(self._open_microphone)
+        self._open_microphone()
+
+    def _open_microphone(self) -> None:
+        if self.microphones.count() == 0:
+            self._unavailable("Aucun micro n'a été trouvé. Branchez-en un, puis rouvrez ce panneau.")
+            return
+        try:
+            self._recorder.open(self.microphones.currentData())
+        except RecordingError as error:
+            self._unavailable(str(error))
+            return
+        self.record_button.setEnabled(True)
+        self.status.setText(self.ready_text())
+        self._poll.start()
+
+    def _unavailable(self, message: str) -> None:
+        self._poll.stop()
+        self.meter.setValue(0)
+        self.fail(message)
+        self.record_button.setEnabled(False)
+
+    def _on_play_along(self) -> None:
+        self.headphones.setEnabled(self.play_along.isChecked())
+        self.status.setText(self.ready_text())
+
+    def ready_text(self) -> str:
+        if self.play_along.isChecked():
+            return f"Parlez quand vous voulez : votre voix sera placée au curseur ({format_time(self._start)})."
+        return "Le son sera ajouté à vos médias, sans être placé dans la trame."
+
+    def update_inputs(self) -> None:
+        if hasattr(self, "headphones"):  # not created yet at the first call
+            ready = self._state == READY
+            self.microphones.setEnabled(ready)
+            self.headphones.setEnabled(ready and self.play_along.isChecked())
+
+    def is_silent(self) -> bool:
+        return not self.headphones.isChecked()
+
+    def new_path(self) -> Path:
+        return recordings_dir() / f"Voix-off {datetime.now():%Y-%m-%d %Hh%Mm%S}.wav"
+
+    def start_capture(self, path: Path) -> None:
+        if not self._recorder.active:
+            raise RecordingError("Le micro ne répond plus. Vérifiez qu'il est branché, puis rouvrez ce panneau.")
+        self._recorder.start(path)
+
+    def stop_capture(self) -> None:
+        take = self._recorder.stop()
+        if take.error or not take.frames:
+            self.fail(take.error or "Le micro n'a envoyé aucun son.")
+            return
+        self._quiet = take.peak < SILENCE
+        started = self._player.started_at
+        self.on_captured(take.path, started - take.started_at if started is not None else 0.0)
+
+    def _on_read(self, result, error: str) -> None:
+        super()._on_read(result, error)
+        if self._state == RECORDED and self._quiet:
+            self.status.setText("Le micro n'a presque rien capté : vérifiez qu'il n'est pas coupé.")
+
+    def _update_level(self) -> None:
+        self.meter.setValue(round(min(1.0, self._recorder.level) ** 0.5 * 100))  # closer to what is heard
+        if self._state == RECORDING:
+            self.time_label.setText(format_time(self._recorder.elapsed))
+            if self._recorder.error or not self._recorder.active:  # disk full, microphone unplugged
+                self.stop_recording()
+
+    def _close(self) -> None:
+        self._poll.stop()
+        self._recorder.close()
+        super()._close()

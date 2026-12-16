@@ -40,6 +40,7 @@ Les médias de test (`tests/assets/`) sont courts et légers.
 | Ajouter un média à la trame | Glisser sa vignette sur une piste, ou double-cliquer dessus |
 | Superposer une image | La déposer sur une vidéo dans la trame : elle va sur une piste au-dessus. Les zones transparentes (PNG, WebP) laissent voir ce qui est dessous |
 | Ajouter un texte | Bouton « Texte » (Ctrl+T) : il est placé au curseur, sur une piste de texte au premier plan. Double-clic sur le clip dans la trame pour le modifier |
+| Enregistrer une voix-off | Bouton « REC audio » en haut à droite. Le montage se lit pendant l'enregistrement et la voix est placée au curseur ; case décochée, le son va seulement dans les médias. Fichiers gardés dans `Documents/Edison/Enregistrements` |
 | Déplacer / redimensionner une image ou un texte | Dans la zone de rendu : cliquer dessus puis glisser (l'élément s'aimante au centre et aux bords) ; tirer un coin ou utiliser la molette pour la taille ; double-clic pour remettre en place |
 | Pivoter une image, une vidéo ou un texte | Tirer la poignée ronde dans la zone de rendu (elle s'aimante tous les 45°), ou clic droit sur le clip > « Rotation » pour un quart de tour |
 | Déplacer un clip | Glisser-déposer (même piste ou autre piste du même type) |
@@ -65,7 +66,7 @@ Les médias de test (`tests/assets/`) sont courts et légers.
 edison/
 ├── model/          Modèle de données sans Qt (Project → Track → Clip → EffectInstance) et opérations d'édition
 ├── effects/        Effets en plugins : base.py (Effect, Param, registre, liens FFmpeg / pedalboard), video.py, audio.py
-├── media/          Lecture des fichiers : analyse, décodage vidéo (PyAV), miniatures et images clés de la trame (storyboard.py), décodage audio (FFmpeg)
+├── media/          Lecture des fichiers : analyse, décodage vidéo (PyAV), miniatures et images clés de la trame (storyboard.py), décodage audio (FFmpeg), enregistrement du micro (recorder.py)
 ├── render/         render_frame / mix_audio (utilisés par l'aperçu ET l'export), textes (text.py, Pillow), cache des effets audio, export
 ├── controller/     Contrôleur du projet (sélection, undo/redo via QUndoStack) et lecteur temps réel
 ├── ui/             Vues Qt : accueil, onglets Import/Export, zone de rendu (layer_editor.py : déplacer les images), trame
