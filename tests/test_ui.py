@@ -231,3 +231,52 @@ def test_picture_is_rotated_with_the_mouse(qtbot, window):
     assert view._handle_at(clip(), frame, frame.topRight() - QPointF(2, -2)) != "scale"  # its place before the rotation
     qtbot.mouseDClick(view, Qt.MouseButton.LeftButton, pos=frame.center().toPoint())
     assert (clip().rotation, clip().scale) == (0, 1)
+
+
+# --------------------------------------------------------------------- undo
+def _import(qtbot, controller, name):
+    count = len(controller.project.media)
+    controller.import_files([str(ASSETS / name)])
+    qtbot.waitUntil(lambda: len(controller.project.media) == count + 1 and controller.pending_imports == 0,
+                    timeout=10000)
+    return controller.project.media[-1]
+
+
+def test_undo_after_removing_a_media_gives_it_back(qtbot, window):
+    """Regression: the clip came back without its media, so it was black and silent."""
+    controller = window.controller
+    controller.create_project("Médias")
+    video = _import(qtbot, controller, "sample.mp4")
+    _import(qtbot, controller, "tone.wav")
+    controller.add_media_clip(video.id, 0.0)
+    controller.delete_selection()
+    controller.save()
+    controller.remove_media(video.id)
+    assert controller.project.get_media(video.id) is None and controller.is_dirty
+
+    controller.undo_stack.undo()  # the media is back, at its place in the library
+    assert [media.name for media in controller.project.media] == ["sample.mp4", "tone.wav"]
+    assert not controller.is_dirty
+    controller.undo_stack.undo()  # the clip is back
+    assert len(list(controller.project.iter_clips())) == 2
+    assert all(controller.project.get_media(clip.media_id) for _, clip in controller.project.iter_clips())
+    assert video.id in controller.previews and controller.audio_store.get(video.id) is not None
+
+    controller.undo_stack.redo()
+    controller.undo_stack.redo()
+    assert controller.project.get_media(video.id) is None
+
+
+def test_undo_keeps_the_size_given_by_the_first_video(qtbot, window):
+    """Regression: undoing an edit made before the import of the first video gave back the default size."""
+    controller = window.controller
+    controller.create_project("Format")
+    image = _import(qtbot, controller, "image.png")
+    controller.add_media_clip(image.id, 0.0)
+    _import(qtbot, controller, "sample.mp4")
+    project = controller.project
+    assert (project.width, project.height, project.fps) == (320, 180, 25)
+    controller.undo_stack.undo()
+    assert (project.width, project.height, project.fps) == (320, 180, 25)
+    controller.undo_stack.redo()
+    assert (project.width, project.height, project.fps) == (320, 180, 25)

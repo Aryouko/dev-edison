@@ -307,11 +307,8 @@ class Project:
 
     # ----------------------------------------------------------------- state
     def timeline_state(self) -> dict:
-        """Return a copy of everything the user can undo (settings and tracks)."""
+        """Return a copy of what an edit of the timeline can change (the tracks)."""
         return {
-            "width": self.width,
-            "height": self.height,
-            "fps": self.fps,
             "tracks": [
                 {"id": t.id, "kind": t.kind, "name": t.name, "clips": [asdict(c) for c in t.clips]}
                 for t in self.tracks
@@ -320,9 +317,6 @@ class Project:
 
     def restore_timeline_state(self, state: dict) -> None:
         """Restore a state returned by :meth:`timeline_state`."""
-        self.width = state["width"]
-        self.height = state["height"]
-        self.fps = state["fps"]
         self.tracks = [
             Track(t["id"], t["kind"], t["name"], [_clip_from_dict(c) for c in t["clips"]]) for t in state["tracks"]
         ]
@@ -333,6 +327,9 @@ class Project:
             "format": "edison",
             "version": PROJECT_FORMAT_VERSION,
             "name": self.name,
+            "width": self.width,
+            "height": self.height,
+            "fps": self.fps,
             "media": [asdict(media) for media in self.media],
             **self.timeline_state(),
         }
@@ -340,7 +337,8 @@ class Project:
     @classmethod
     def from_dict(cls, data: dict) -> Project:
         """Build a project from :meth:`to_dict` output."""
-        project = cls(name=data["name"], media=[_build(Media, m) for m in data.get("media", [])])
+        project = cls(name=data["name"], width=data["width"], height=data["height"], fps=data["fps"],
+                      media=[_build(Media, m) for m in data.get("media", [])])
         project.restore_timeline_state(data)
         return project
 
