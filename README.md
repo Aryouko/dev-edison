@@ -8,9 +8,9 @@
 
 Importez, coupez, superposez, ajoutez des effets, enregistrez votre voix et exportez.
 
-![Python 3.12+](https://img.shields.io/badge/Python-3.12+-5f25f8?logo=python&logoColor=white)
-![PySide6](https://img.shields.io/badge/PySide6-Qt_6-5f25f8?logo=qt&logoColor=white)
-![FFmpeg](https://img.shields.io/badge/FFmpeg-inclus-5f25f8?logo=ffmpeg&logoColor=white)
+<img src="docs/images/badge-python.svg" alt="Python 3.12+">
+<img src="docs/images/badge-pyside6.svg" alt="PySide6">
+<img src="docs/images/badge-ffmpeg.svg" alt="FFmpeg">
 
 [Fonctionnalités](#fonctionnalités) • [Installation](#installation) • [Utilisation](#utilisation) •
 [Architecture](#architecture) • [Ajouter un effet](#ajouter-un-effet)
