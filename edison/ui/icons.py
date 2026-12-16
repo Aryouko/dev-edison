@@ -19,6 +19,9 @@ _PATHS = {
     "play": '<path d="M8 5v14l11-7z" fill="currentColor"/>',
     "pause": '<rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor"/>'
              '<rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor"/>',
+    "record": '<circle cx="12" cy="12" r="6.5" fill="currentColor"/>',
+    "stop": '<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/>',
+    "microphone": '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
     "back": '<path d="M11 7l-6 5 6 5zM19 7l-6 5 6 5z" fill="currentColor"/>',
     "forward": '<path d="M5 7l6 5-6 5zM13 7l6 5-6 5z" fill="currentColor"/>',
     "volume": '<path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/>',
@@ -39,6 +42,7 @@ _PATHS = {
     "fade": '<path d="M3 19L9 6h6l6 13"/>',
     "folder": '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
     "chevron-left": '<path d="M15 6l-6 6 6 6"/>',
+    "check": '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
     "chevron-down": '<path d="M6 9l6 6 6-6"/>',
     "export": '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
     "sort": '<path d="M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4"/>',

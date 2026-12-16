@@ -2,7 +2,7 @@
 
 import os
 
-from PySide6.QtCore import QMimeData, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QMimeData, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu,
                                QPushButton, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
@@ -17,6 +17,7 @@ from edison.utils import format_time
 
 MEDIA_MIME = "application/x-edison-media"
 ADD_ITEM = "__add__"
+DELETE_KEYS = (Qt.Key.Key_Delete, Qt.Key.Key_Backspace)
 
 SORT_OPTIONS = {
     "recent": ("Plus récents", "Imports les plus récents en premier"),
@@ -139,6 +140,7 @@ class _MediaList(QListWidget):
     """Grid of media tiles; tiles can be dragged to the timeline, files dropped from the explorer."""
 
     files_dropped = Signal(list)
+    delete_requested = Signal(str)  # identifier of the media
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -155,6 +157,23 @@ class _MediaList(QListWidget):
         self.setDragEnabled(True)
         self.setAcceptDrops(True)
         self.setDropIndicatorShown(False)
+
+    def selected_media(self) -> str | None:
+        """Return the identifier of the selected media."""
+        return next((item.data(Qt.ItemDataRole.UserRole) for item in self.selectedItems()), None)
+
+    def event(self, event):
+        # While a media is selected here, "Suppr" is for it and not for the clips selected in the timeline
+        if event.type() == QEvent.Type.ShortcutOverride and event.key() in DELETE_KEYS and self.selected_media():
+            event.accept()
+            return True
+        return super().event(event)
+
+    def keyPressEvent(self, event):
+        if event.key() in DELETE_KEYS and self.selected_media():
+            self.delete_requested.emit(self.selected_media())
+        else:
+            super().keyPressEvent(event)
 
     def mimeTypes(self):
         return [MEDIA_MIME]
@@ -237,6 +256,7 @@ class ImportPanel(QWidget):
         self._list.itemClicked.connect(self._on_item_clicked)
         self._list.itemDoubleClicked.connect(self._on_item_double_clicked)
         self._list.files_dropped.connect(controller.import_files)
+        self._list.delete_requested.connect(controller.remove_media)
         self._list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._list.customContextMenuRequested.connect(self._show_context_menu)
 
@@ -255,6 +275,7 @@ class ImportPanel(QWidget):
 
         controller.media_changed.connect(self.refresh)
         controller.project_closed.connect(self.refresh)  # no tile of a closed project is drawn
+        controller.selection_changed.connect(self._on_clips_selected)
         controller.import_progress.connect(self._on_import_progress)
         controller.import_errors.connect(self._show_import_errors)
         self._update_sort_label()
@@ -332,6 +353,10 @@ class ImportPanel(QWidget):
         if item.data(Qt.ItemDataRole.UserRole) == ADD_ITEM:
             self.open_file_dialog()
 
+    def _on_clips_selected(self) -> None:
+        if self._controller.selected_clips:  # "Suppr" is now for these clips
+            self._list.clearSelection()
+
     def _on_item_double_clicked(self, item) -> None:
         media_id = item.data(Qt.ItemDataRole.UserRole)
         if media_id != ADD_ITEM and media_id not in self._controller.missing:
@@ -347,7 +372,7 @@ class ImportPanel(QWidget):
         add.setEnabled(media_id not in self._controller.missing)
         add.triggered.connect(lambda: self._controller.append_media(media_id))
         menu.addSeparator()
-        remove = menu.addAction(icons.icon("trash", size=16), "Retirer du projet")
+        remove = menu.addAction(icons.icon("trash", size=16), "Retirer du projet\tSuppr")
         remove.triggered.connect(lambda: self._controller.remove_media(media_id))
         menu.exec(self._list.viewport().mapToGlobal(position))
 

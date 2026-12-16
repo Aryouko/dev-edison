@@ -112,6 +112,9 @@ class Player(QObject):
         self._position = 0.0
         self._range: tuple[float, float] | None = None  # part played while the settings of a tool are open
         self._playing = False
+        self._held = False  # a recording is in progress: the playback must not be disturbed
+        self._silent = False
+        self.started_at: float | None = None  # perf_counter() of the last start
         self._volume = 1.0
         self._muted = False
         self._clock_start = 0.0
@@ -133,6 +136,11 @@ class Player(QObject):
     def position(self) -> float:
         """Current time, in seconds."""
         return self._position
+
+    @property
+    def preview(self):
+        """Temporary project being shown instead of the real one, or None."""
+        return self._preview
 
     @property
     def duration(self) -> float:
@@ -162,6 +170,8 @@ class Player(QObject):
     # --------------------------------------------------------------- actions
     def toggle(self) -> None:
         """Play or pause."""
+        if self._held:
+            return
         if self._playing:
             self.pause()
         else:
@@ -179,6 +189,7 @@ class Player(QObject):
             self._position = start
         self._playing = True
         self._restart_clock()
+        self.started_at = self._clock_start
         self._start_audio()
         self._timer.start()
         self.playing_changed.emit(True)
@@ -194,6 +205,10 @@ class Player(QObject):
 
     def seek(self, position: float) -> None:
         """Go to ``position`` (in seconds)."""
+        if not self._held:
+            self._go_to(position)
+
+    def _go_to(self, position: float) -> None:
         self._position = min(max(position, 0.0), self.duration)
         if self._playing:
             self._restart_clock()
@@ -218,6 +233,14 @@ class Player(QObject):
         """Mute or unmute the sound."""
         self._muted = muted
         self.volume_changed.emit()
+
+    def set_held(self, held: bool, silent: bool = False) -> None:
+        """While held, the user can neither pause nor move the cursor: only :meth:`play` and :meth:`pause`
+        called by the recording act. ``silent`` mutes the montage without changing the volume button."""
+        self._held = held
+        self._silent = held and silent
+        if held:
+            self.started_at = None
 
     def set_range(self, start: float | None, end: float = 0.0) -> None:
         """Only play between two times (None: the whole montage). The cursor can still be moved anywhere."""
@@ -288,7 +311,7 @@ class Player(QObject):
         project = self._current
         start = self._audio_sample
         self._audio_sample += frames
-        if project is None or self._muted:
+        if project is None or self._muted or self._silent:
             outdata.fill(0)
             return
         try:
@@ -311,7 +334,7 @@ class Player(QObject):
             threading.Thread(target=self._controller.audio_effects.prepare, args=(self._current,),
                              daemon=True).start()
         if self._position > self.duration:
-            self.seek(self.duration)
+            self._go_to(self.duration)
         else:
             self._worker.request(self._position)
         self.duration_changed.emit()
@@ -325,6 +348,7 @@ class Player(QObject):
         self.pause()
         self._snapshot = self._preview = self._current = None
         self._range = None
+        self._held = self._silent = False
         self._worker.set_project(None)
         self._position = 0.0
         self.duration_changed.emit()

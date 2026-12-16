@@ -104,6 +104,8 @@ class TimelineWidget(QWidget):
         self._scroll_y = 0
         self._playhead = 0.0
         self._locked = False  # the settings of a tool are open: only the cursor can be moved
+        self._shown = None  # temporary project of the tool, drawn instead of the real one
+        self._recording: tuple[float, float] | None = None  # start and duration of the recording in progress
         self._drag: _Drag | None = None
         self._drop: _Drop | None = None
         self._film: dict[str, list[QPixmap]] = {}  # media id -> pictures drawn on its clips
@@ -137,7 +139,34 @@ class TimelineWidget(QWidget):
     # ================================================================ public
     @property
     def project(self):
-        return self._controller.project
+        return self._shown or self._controller.project
+
+    def set_shown(self, project) -> None:
+        """Draw the temporary project of a tool (None: the real one); its new clips are marked."""
+        if project is self._shown:
+            return
+        self._shown = project
+        self._update_scrollbars()
+        index = next((i for i, track in enumerate(project.tracks) if any(map(self._is_new, track.clips))),
+                     None) if project else None
+        if index is not None:  # a new track may be out of view
+            top = index * (TRACK_HEIGHT + TRACK_SPACING)
+            bottom = top + TRACK_HEIGHT + 2 * TRACK_SPACING - (self.height() - RULER_HEIGHT)
+            self._vbar.setValue(min(max(self._vbar.value(), bottom), top))
+        self.update()
+
+    def _is_new(self, clip: Clip) -> bool:
+        real = self._controller.project
+        return self._shown is not None and real is not None and real.find_clip(clip.id) is None
+
+    def set_recording(self, recording: tuple[float, float] | None) -> None:
+        """Show the progress of a recording: ``(start, duration)``, or None."""
+        self._recording = recording
+        if recording is not None:
+            x = self._x_for(sum(recording))
+            if x > self.width() - 40:
+                self._hbar.setValue(self._hbar.value() + int(self.width() * 0.5))
+        self.update()
 
     def set_locked(self, locked: bool) -> None:
         """While locked, the clips cannot be changed: a click anywhere moves the playhead."""
@@ -468,8 +497,9 @@ class TimelineWidget(QWidget):
         self._paint_lanes(painter)
         self._paint_clips(painter)
         self._paint_junction(painter)
+        self._paint_recording(painter, lanes)
         self._paint_drop(painter)
-        if self.project.duration <= 0 and self._drop is None:
+        if self.project.duration <= 0 and self._drop is None and self._recording is None:
             self._paint_empty_state(painter, lanes)
         painter.restore()
         self._paint_headers(painter)
@@ -501,8 +531,10 @@ class TimelineWidget(QWidget):
                         duration += drag.delta
                 is_moving = moving and clip.id in drag.clip_ids
                 rect = self._clip_rect(index, start, duration)
-                self._paint_clip(painter, rect, clip, track.kind, clip.id in selected, 0.35 if is_moving else 1.0,
-                                 in_point=in_point)
+                is_new = self._is_new(clip)
+                self._paint_clip(painter, rect, clip, track.kind, is_new or clip.id in selected,
+                                 0.35 if is_moving else 1.0, in_point=in_point,
+                                 note="Aperçu" if is_new else "")
         if moving:  # ghosts at the new position
             for index, track in enumerate(self.project.tracks):
                 for clip in track.clips:
@@ -704,6 +736,16 @@ class TimelineWidget(QWidget):
         for y in (top - 3, top + TRACK_HEIGHT + 3):
             painter.drawPolygon(QPolygonF([QPointF(x, y - 5), QPointF(x + 5, y), QPointF(x, y + 5), QPointF(x - 5, y)]))
 
+    def _paint_recording(self, painter: QPainter, lanes: QRectF) -> None:
+        if self._recording is None:
+            return
+        start, duration = self._recording
+        band = QRectF(self._x_for(start), lanes.top(), max(2.0, duration * self._zoom), lanes.height())
+        color = QColor(theme.DANGER)
+        color.setAlpha(60)
+        painter.fillRect(band, color)
+        painter.fillRect(QRectF(band.right() - 2, band.top(), 2, band.height()), QColor(theme.DANGER))
+
     def _paint_drop(self, painter: QPainter) -> None:
         drop = self._drop
         if drop is None:
@@ -877,6 +919,7 @@ class TimelinePanel(QWidget):
         controller.selection_changed.connect(self._update_actions)
         controller.project_changed.connect(self._update_actions)
         player.position_changed.connect(self._on_position_changed)
+        player.duration_changed.connect(lambda: self.timeline.set_shown(player.preview))
         self._update_actions()
 
     def _on_position_changed(self, position: float) -> None:
