@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QPainter
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from edison.config import recordings_dir
@@ -166,7 +166,9 @@ class CameraPanel(RecordPanel):
             self._update_remote()
             if self._window_state is None:
                 self._window_state = window.windowState()
-                self._remote.show_on(self.source.device)
+                filmed = self.source.device
+                others = [screen for screen in QGuiApplication.screens() if screen is not filmed]
+                self._remote.show_on(others[0] if others else filmed)  # not filmed if possible
                 window.showMinimized()
         elif self._window_state is not None:
             self._remote.hide()

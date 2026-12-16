@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import av
 import numpy as np
 import pytest
-from PySide6.QtCore import QObject, QSize, Qt, QTimer
+from PySide6.QtCore import QObject, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QGuiApplication, QImage
 from PySide6.QtMultimedia import QVideoFrame
 
@@ -192,3 +192,38 @@ def test_video_problems_are_explained(qtbot, studio, camera, monkeypatch):  # no
     assert panel._state == record_panel.READY
     panel.reject()
     assert studio.editor.side_panel.tool is None
+
+
+def _screen(x, y, width, height, ratio=1.0):
+    return SimpleNamespace(geometry=lambda: QRect(x, y, width, height), size=lambda: QSize(width, height),
+                           devicePixelRatio=lambda: ratio)
+
+
+def test_only_the_selected_x11_screen_is_filmed(monkeypatch):
+    monkeypatch.setenv("DISPLAY", ":1")
+    name, options = capture.x11_input(_screen(0, 768, 1920, 1080))  # a second screen is above this one
+    assert name == ":1+0,768" and options["video_size"] == "1920x1080"
+    name, options = capture.x11_input(_screen(286, 0, 1360, 768))
+    assert name == ":1+286,0" and options["video_size"] == "1360x768"
+    assert capture.x11_input(_screen(1920, 0, 1280, 720, 1.5))[1]["video_size"] == "1920x1080"
+
+
+def test_ffmpeg_pictures_are_received_until_the_end(qtbot, monkeypatch):
+    """The thread is run with a test pattern of FFmpeg instead of the screen."""
+    monkeypatch.setattr(capture, "x11_input", lambda _screen: ("color=red:size=320x180:rate=30,realtime", {}))
+    received = []
+    source = capture._X11Screen(None, received.append, container_format="lavfi")
+    source.start()
+    qtbot.waitUntil(lambda: len(received) > 5, timeout=5000)
+    source.stop()
+    count = len(received)
+    qtbot.wait(100)
+    assert len(received) == count and not source._thread.is_alive()
+    image = received[0].toImage()
+    color = image.pixelColor(100, 100)
+    assert (image.width(), image.height()) == (320, 180) and color.red() > 240 and color.blue() < 15
+
+    monkeypatch.setattr(capture, "x11_input", lambda _screen: ("unknown_filter", {}))
+    source = capture._X11Screen(None, received.append, container_format="lavfi")
+    with qtbot.waitSignal(source.errorOccurred, timeout=5000):
+        source.start()

@@ -7,11 +7,14 @@ computers whose card cannot encode. PyAV encodes everywhere.
 from __future__ import annotations
 
 import logging
+import os
 import queue
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
+import av
 import numpy as np
 from PySide6.QtCore import QObject, Qt, QThread, Signal
 from PySide6.QtGui import QGuiApplication, QImage, QScreen
@@ -42,7 +45,9 @@ def video_sources() -> list[Source]:
     sources = [Source(f"Webcam : {device.description()}", device) for device in QMediaDevices.videoInputs()]
     screens = QGuiApplication.screens()
     for number, screen in enumerate(screens, 1):
-        sources.append(Source(f"Écran {number} ({screen.name()})" if len(screens) > 1 else "Écran", screen))
+        size = screen.size() * screen.devicePixelRatio()
+        label = f"Écran {number} : {screen.name()}, {size.width()} x {size.height()}"
+        sources.append(Source(label if len(screens) > 1 else "Écran", screen))
     return sources
 
 
@@ -55,6 +60,61 @@ def best_format(formats: list):
         return entry.maxFrameRate() >= 24, fits, area if fits else -area, entry.maxFrameRate()
 
     return max(formats, key=score, default=None)
+
+
+def x11_input(screen: QScreen) -> tuple[str, dict]:
+    """Return the FFmpeg input (and its options) which films one screen of a Linux X11 desktop."""
+    ratio = screen.devicePixelRatio()
+    corner = screen.geometry().topLeft()  # in real pixels, unlike the size
+    size = screen.size()
+    return f"{os.environ.get('DISPLAY', ':0')}+{corner.x()},{corner.y()}", {
+        "video_size": f"{round(size.width() * ratio)}x{round(size.height() * ratio)}",
+        "framerate": str(FRAME_RATE), "draw_mouse": "1"}
+
+
+class _GrabbedPicture:
+    """Picture of :class:`_X11Screen`, read like a ``QVideoFrame``."""
+
+    def __init__(self, frame):
+        self._frame = frame
+
+    def toImage(self) -> QImage:
+        pixels = self._frame.to_ndarray(format="bgra")
+        height, width = pixels.shape[:2]
+        return QImage(pixels.data, width, height, 4 * width, QImage.Format.Format_RGB32).copy()
+
+
+class _X11Screen(QObject):
+    """Films one screen with FFmpeg. With several screens, Qt films the whole desktop or fails."""
+
+    errorOccurred = Signal(str)
+
+    def __init__(self, screen: QScreen, on_frame, parent=None, container_format: str = "x11grab"):
+        super().__init__(parent)
+        self._input = x11_input(screen)
+        self._format = container_format
+        self._on_frame = on_frame
+        self._stopped = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stopped.set()
+        self._thread.join(timeout=2)
+
+    def _run(self) -> None:
+        name, options = self._input
+        try:
+            with av.open(name, format=self._format, options=options) as container:
+                for frame in container.decode(video=0):
+                    if self._stopped.is_set():
+                        return
+                    self._on_frame(_GrabbedPicture(frame))
+        except (av.error.FFmpegError, OSError) as error:
+            if not self._stopped.is_set():
+                self.errorOccurred.emit(str(error))
 
 
 class _Encoder(QThread):
@@ -167,7 +227,9 @@ class VideoCapture(QObject):
     def open(self, source: Source) -> None:
         """Start filming; :attr:`failed` is emitted if it is not possible."""
         self.close_source()
-        if source.is_screen:
+        if source.is_screen and QGuiApplication.platformName() == "xcb":
+            self._device = _X11Screen(source.device, self._encoder.add_frame, self)
+        elif source.is_screen:
             self._device = QScreenCapture(self)
             self._device.setScreen(source.device)
             self._session.setScreenCapture(self._device)
