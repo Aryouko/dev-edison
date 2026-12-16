@@ -1,19 +1,17 @@
-"""Main window: header with the "Fichier" menu, home page and editing page.
+"""Main window: header with the "Fichier" menu, home page and editing page."""
 
-Navigation: home page --("+" card, name asked)--> editing page --(logo)--> home page.
-The actions of the "Fichier" menu (CDC "Barre de menu en haut de la fenêtre") are all
-present; the ones calling a ``todo(...)`` of the controller are still to be developed.
-"""
+from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QAction, QIcon, QKeySequence
-from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMenu, QMenuBar,
-                               QMessageBox, QStackedWidget, QToolButton, QWidget)
+from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMenu, QMenuBar, QMessageBox,
+                               QStackedWidget, QToolButton, QWidget)
 
 from edison.config import APP_NAME, ASSETS_DIR, PROJECT_EXTENSION, projects_dir
 from edison.controller.player import Player
 from edison.controller.project_controller import ProjectController
-from edison.controller.recent import recent_projects
+from edison.controller.recent import delete_project, recent_projects
+from edison.model.project import ProjectFileError
 from edison.ui.dialogs import NameDialog
 from edison.ui.editor_page import EditorPage
 from edison.ui.home_page import HomePage
@@ -55,30 +53,8 @@ class HeaderBar(QWidget):
         layout.addWidget(self.status_label)
 
 
-class _Toast(QLabel):
-    """Short message shown at the bottom of the window for a few seconds (``controller.message``)."""
-
-    def __init__(self, parent: QWidget):
-        super().__init__(parent)
-        self.setObjectName("Toast")
-        self.setWordWrap(True)
-        self.setMaximumWidth(520)
-        self._timer = QTimer(self, singleShot=True, interval=3500)
-        self._timer.timeout.connect(self.hide)
-        self.hide()
-
-    def show_message(self, text: str) -> None:
-        self.setText(text)
-        self.adjustSize()
-        parent = self.parentWidget()
-        self.move((parent.width() - self.width()) // 2, parent.height() - self.height() - 28)
-        self.show()
-        self.raise_()
-        self._timer.start()
-
-
 class MainWindow(QMainWindow):
-    """Application window: creates the controller, the player and the two pages."""
+    """Application window."""
 
     def __init__(self):
         super().__init__()
@@ -96,25 +72,23 @@ class MainWindow(QMainWindow):
         self.home = HomePage()
         self.home.new_project_requested.connect(self.new_project)
         self.home.open_project_requested.connect(self.open_project)
+        self.home.delete_project_requested.connect(self.delete_project)
         self.home.browse_requested.connect(self.open_project)
-        self.home.delete_project_requested.connect(
-            lambda _path, _name: self.controller.todo("Supprimer un projet", "S6"))
         self.editor = EditorPage(self.controller, self.player)
         self.stack = QStackedWidget()
         self.stack.addWidget(self.home)
         self.stack.addWidget(self.editor)
         self.setCentralWidget(self.stack)
-
         self.fullscreen = FullscreenOverlay(self.player, self)
         self.editor.preview.fullscreen_requested.connect(self.fullscreen.open)
-        self._toast = _Toast(self)
-        self.controller.message.connect(self._toast.show_message)
+
         self.controller.dirty_changed.connect(self._update_header)
         self.controller.project_renamed.connect(self._update_header)
         self.controller.project_opened.connect(self._update_header)
+        self.controller.missing_media.connect(self._warn_missing_media)
         self._show_page(self.home)
 
-    # ================================================================== menu
+    # ================================================================= menu
     def _create_file_menu(self) -> None:
         menu = self.header.menu_bar.addMenu("Fichier")
         self.rename_action = self._action(menu, "Renommer le projet…", "Ctrl+R", self.rename_project)
@@ -125,59 +99,65 @@ class MainWindow(QMainWindow):
         self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
         menu.addMenu(self.recent_menu)
         menu.addSeparator()
-        self.save_action = self._action(menu, "Enregistrer", QKeySequence.StandardKey.Save, self.controller.save)
+        self.save_action = self._action(menu, "Enregistrer", QKeySequence.StandardKey.Save, self.save_project)
         self.save_as_action = self._action(menu, "Enregistrer sous…", "Ctrl+Shift+S", self.save_project_as)
+        menu.addSeparator()
+        self.delete_action = self._action(menu, "Supprimer le projet…", None, self.delete_current_project)
         menu.addSeparator()
         self._action(menu, "Quitter", "Ctrl+Q", self.close)
 
     def _action(self, menu: QMenu, text: str, shortcut, slot) -> QAction:
         action = QAction(text, self)
-        action.setShortcut(QKeySequence(shortcut))
-        action.triggered.connect(lambda _checked=False: slot())
+        if shortcut is not None:
+            action.setShortcut(QKeySequence(shortcut))
+        action.triggered.connect(slot)
         menu.addAction(action)
-        self.addAction(action)  # the shortcut works even when the menu is closed
+        self.addAction(action)  # shortcut active even when the menu is closed
         return action
 
     def _fill_recent_menu(self) -> None:
         self.recent_menu.clear()
-        paths = recent_projects()  # TODO(S6) in controller/recent.py
+        paths = recent_projects()
         for path in paths:
-            self.recent_menu.addAction(path, lambda p=path: self.open_project(p))
+            self.recent_menu.addAction(Path(path).stem, lambda p=path: self.open_project(p)).setToolTip(path)
         if not paths:
             self.recent_menu.addAction("Aucun projet récent").setEnabled(False)
 
-    # ================================================================= pages
+    # ================================================================ pages
     def _show_page(self, page: QWidget) -> None:
         self.stack.setCurrentWidget(page)
         in_editor = page is self.editor
-        for action in (self.rename_action, self.save_action, self.save_as_action):
+        for action in (self.rename_action, self.save_action, self.save_as_action, self.delete_action):
             action.setEnabled(in_editor)
-        if not in_editor:
+        if in_editor:
+            # Keyboard focus in the editor: the Space key plays at once, without clicking anywhere first.
+            self.editor.timeline_panel.timeline.setFocus()
+        else:
             self.home.refresh()
         self._update_header()
 
     def show_home(self) -> None:
-        """Logo of the header: close the project (after confirmation) and go back to the home page."""
+        """Close the project (after confirmation) and go back to the home page."""
         if self.stack.currentWidget() is self.editor and self._confirm_discard():
             self.controller.close_project()
             self._show_page(self.home)
 
     def _update_header(self) -> None:
-        """Project name in the header and in the window title, save status on the right."""
         project = self.controller.project
         in_project = project is not None and self.stack.currentWidget() is self.editor
-        self.header.project_label.setVisible(in_project)  # hidden on the home page: "Fichier" comes right after the title
+        self.header.project_label.setVisible(in_project)  # hidden on the home page: "Fichier" follows the title
         if not in_project:
             self.header.status_label.setText("")
             self.setWindowTitle(APP_NAME)
             return
         self.header.project_label.setText(f"/  {project.name}")
-        dirty = self.controller.is_dirty
-        # TODO(S6): show "Enregistré à HH:MM" after a save (time of the last save).
-        self.header.status_label.setText("Modifications non enregistrées" if dirty else "")
-        self.setWindowTitle(f"{project.name}{' *' if dirty else ''} — {APP_NAME}")
+        if self.controller.is_dirty:
+            self.header.status_label.setText("Modifications non enregistrées")
+        elif self.controller.last_saved:
+            self.header.status_label.setText(f"Enregistré à {self.controller.last_saved:%H:%M}")
+        self.setWindowTitle(f"{project.name}{' *' if self.controller.is_dirty else ''} — {APP_NAME}")
 
-    # ========================================================= project files
+    # ======================================================= project files
     def _confirm_discard(self) -> bool:
         """Ask what to do with unsaved changes. Returns False if the user cancels."""
         if not self.controller.is_dirty:
@@ -188,18 +168,22 @@ class MainWindow(QMainWindow):
             f"Voulez-vous enregistrer les modifications de « {self.controller.project.name} » ?",
             buttons.Save | buttons.Discard | buttons.Cancel, buttons.Save)
         if answer == buttons.Save:
-            self.controller.save()
-            return not self.controller.is_dirty  # False while saving is not implemented
+            return self.save_project()
         return answer == buttons.Discard
 
     def new_project(self) -> None:
-        """Home page "+" card or "Nouveau projet": ask for a name, then open the editing page."""
+        """Ask for a name and create a project."""
         if not self._confirm_discard():
             return
         name = NameDialog.ask(self, "Nouveau projet", "Créer")
-        if name:
+        if not name:
+            return
+        try:
             self.controller.create_project(name)
-            self._show_page(self.editor)
+        except OSError as error:
+            QMessageBox.critical(self, "Création impossible", f"Le projet n'a pas pu être créé :\n{error}")
+            return
+        self._show_page(self.editor)
 
     def open_project(self, path: str | None = None) -> None:
         """Open a project file (asks for it if ``path`` is not given)."""
@@ -209,27 +193,81 @@ class MainWindow(QMainWindow):
             path, _ = QFileDialog.getOpenFileName(self, "Ouvrir un projet", str(projects_dir()), PROJECT_FILTER)
             if not path:
                 return
-        self.controller.open_project(path)  # TODO(S6): catch ProjectFileError -> QMessageBox.critical
-        if self.controller.project is not None:
-            self._show_page(self.editor)
+        try:
+            self.controller.open_project(path)
+        except ProjectFileError as error:
+            QMessageBox.critical(self, "Ouverture impossible", str(error))
+            return
+        self._show_page(self.editor)
 
-    def save_project_as(self) -> None:
-        """"Enregistrer sous": choose a file, then save."""
-        path, _ = QFileDialog.getSaveFileName(self, "Enregistrer sous", str(projects_dir()), PROJECT_FILTER)
-        if path:
+    def save_project(self) -> bool:
+        """Save the project. Returns True on success."""
+        try:
+            self.controller.save()
+        except OSError as error:
+            QMessageBox.critical(self, "Enregistrement impossible", f"Le projet n'a pas pu être enregistré :\n{error}")
+            return False
+        return True
+
+    def save_project_as(self) -> bool:
+        """Save the project to a new file."""
+        start = str(self.controller.path or projects_dir() / f"{self.controller.project.name}{PROJECT_EXTENSION}")
+        path, _ = QFileDialog.getSaveFileName(self, "Enregistrer sous", start, PROJECT_FILTER)
+        if not path:
+            return False
+        path = str(Path(path).with_suffix(PROJECT_EXTENSION))
+        try:
             self.controller.save(path)
+        except OSError as error:
+            QMessageBox.critical(self, "Enregistrement impossible", f"Le projet n'a pas pu être enregistré :\n{error}")
+            return False
+        self._update_header()
+        return True
 
     def rename_project(self) -> None:
-        """"Renommer le projet" (Ctrl+R)."""
+        """Rename the project."""
         name = NameDialog.ask(self, "Renommer le projet", "Renommer", self.controller.project.name)
         if name:
             self.controller.rename(name)
 
+    def _confirm_delete(self, name: str) -> bool:
+        answer = QMessageBox.question(
+            self, "Supprimer le projet",
+            f"Supprimer le projet « {name} » ?\n\nLe fichier sera placé dans la corbeille. "
+            "Les vidéos et les sons importés ne sont pas supprimés.")
+        return answer == QMessageBox.StandardButton.Yes
+
+    def _move_to_trash(self, path: str) -> None:
+        try:
+            delete_project(path)
+        except OSError as error:
+            QMessageBox.critical(self, "Suppression impossible", str(error))
+
+    def delete_project(self, path: str, name: str) -> None:
+        """Delete a project of the home page (after confirmation)."""
+        if self._confirm_delete(name):
+            self._move_to_trash(path)
+            self.home.refresh()
+
+    def delete_current_project(self) -> None:
+        """"Fichier > Supprimer le projet": delete the open project and go back to the home page."""
+        path, name = str(self.controller.path), self.controller.project.name
+        if self._confirm_delete(name):
+            self.controller.close_project()
+            self._move_to_trash(path)
+            self._show_page(self.home)
+
+    def _warn_missing_media(self, names: list) -> None:
+        lines = "\n".join(f"• {name}" for name in names)
+        QMessageBox.warning(self, "Médias introuvables",
+                            f"Ces fichiers ont été déplacés ou supprimés :\n\n{lines}\n\n"
+                            "Leurs clips restent dans la trame mais apparaissent en rouge.")
+
     def closeEvent(self, event) -> None:
-        """"Quitter" or the window cross: confirmation if there are unsaved changes."""
         if self.stack.currentWidget() is self.editor and not self._confirm_discard():
             event.ignore()
             return
+        self.editor.export_panel.cancel_and_wait()
         self.player.shutdown()
-        self.controller.close_project()
+        self.controller.close_project()  # while every view still exists to receive the signals
         event.accept()

@@ -1,26 +1,29 @@
 """Project data model: ``Project -> Track -> Clip -> EffectInstance``.
 
-The classes and their fields are defined; add fields here when a feature
-needs to save something in the project (and update the JSON functions below).
+The model is plain Python with no Qt dependency, so it can be unit tested,
+copied to worker threads and saved as JSON (``.edison`` files).
 """
 
 from __future__ import annotations
 
+import json
+import os
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
-from edison.config import DEFAULT_FPS, DEFAULT_HEIGHT, DEFAULT_WIDTH
+from edison.config import DEFAULT_FPS, DEFAULT_HEIGHT, DEFAULT_WIDTH, PROJECT_FORMAT_VERSION
 
 VIDEO = "video"
 AUDIO = "audio"
 IMAGE = "image"  # kind of a media only: an image goes on a video track
-EFFECT = "effect"  # kind of the tracks holding effect blocks (CDC "Plusieurs types de timeline")
+TEXT = "text"  # kind of the tracks holding texts
+EFFECT = "effect"  # kind of the tracks holding effect blocks (applied to the whole picture)
 
 
 class ProjectFileError(Exception):
-    """Raised when a project file cannot be read. The message is shown to the user."""
+    """Raised when a project file cannot be read."""
 
 
 def new_id() -> str:
@@ -30,7 +33,7 @@ def new_id() -> str:
 
 @dataclass
 class Media:
-    """A file imported into the project library (tab "Import").
+    """A file imported into the project library.
 
     Parameters
     ----------
@@ -43,13 +46,13 @@ class Media:
     duration : float
         Duration in seconds (``DEFAULT_IMAGE_DURATION`` for an image).
     has_audio : bool
-        True if the file contains sound (a video with sound gives a linked audio clip).
+        True if the file contains an audio stream.
     width, height : int
         Picture size (videos and images).
     fps : float
         Frame rate (videos only).
     imported_at : float
-        Import timestamp, used by the sort "Imports les plus récents en premier".
+        Import timestamp, used to sort the library.
     """
 
     id: str
@@ -67,17 +70,22 @@ class Media:
         """File name shown to the user."""
         return Path(self.path).name
 
+    @property
+    def track_kind(self) -> str:
+        """Kind of track receiving this media: an image goes on a video track."""
+        return VIDEO if self.kind == IMAGE else self.kind
+
 
 @dataclass
 class EffectInstance:
-    """An effect applied to a clip, with its settings (sprint S5).
+    """An effect applied to a clip, with its settings.
 
     Parameters
     ----------
     id : str
         Unique identifier.
     type : str
-        ``type_id`` of the effect plugin (see :mod:`edison.effects`).
+        Identifier of the effect plugin (see :mod:`edison.effects`).
     params : dict
         Values of the effect parameters.
     """
@@ -85,6 +93,39 @@ class EffectInstance:
     id: str
     type: str
     params: dict = field(default_factory=dict)
+
+    def copy(self) -> EffectInstance:
+        """Independent copy with a new identifier."""
+        return EffectInstance(new_id(), self.type, dict(self.params))
+
+
+@dataclass(frozen=True)
+class TextContent:
+    """Text of a clip of a text track. Never modified: an edit replaces it.
+
+    Parameters
+    ----------
+    content : str
+        The text (several lines allowed).
+    font : str
+        Identifier of the font (see :mod:`edison.render.text`).
+    size : float
+        Height of the letters, in % of the height of the output.
+    color, outline_color : str
+        Colours, as ``#rrggbb``.
+    outline : float
+        Thickness of the outline, in % of the size (0: no outline).
+    align : str
+        ``"left"``, ``"center"`` or ``"right"`` (texts of several lines).
+    """
+
+    content: str
+    font: str = "poppins_bold"
+    size: float = 12.0
+    color: str = "#ffffff"
+    outline: float = 6.0
+    outline_color: str = "#000000"
+    align: str = "center"
 
 
 @dataclass
@@ -96,21 +137,32 @@ class Clip:
     id : str
         Unique identifier.
     media_id : str
-        Source media. Empty for a block of an effect track (it has no media).
+        Identifier of the source media.
     start : float
         Position on the timeline, in seconds.
     in_point : float
-        Position in the source media where the clip begins, in seconds (changed by a cut or a trim).
+        Position in the source media where the clip begins, in seconds.
     duration : float
         Length of the clip, in seconds.
     volume : float
-        Audio gain (1.0 = 100 %), CDC "Volume".
+        Gain applied to the audio (1.0 = 100 %).
     fade_in, fade_out : float
-        Audio fade durations in seconds, CDC "Fondu entrant / sortant".
+        Audio fade durations, in seconds.
     link_id : str or None
-        A video and its audio share a ``link_id``: they move together until separated.
+        Clips sharing the same ``link_id`` (video and its audio) move together.
     effects : list of EffectInstance
-        Effects applied in order.
+        Effects applied in order. A clip of an effect track has no media (``media_id`` is
+        empty) and exactly one effect, applied to the whole picture.
+    position_x, position_y : float
+        Centre of the picture of a video track clip, as a fraction of the output size
+        (0.5, 0.5 = centred). Relative values: the preview and the export match.
+    scale : float
+        Size of the picture: 1.0 = fitted in the output (as large as possible), or the size
+        of the text for a text clip.
+    rotation : float
+        Angle of the picture around its centre, in degrees clockwise (-180 to 180).
+    text : TextContent or None
+        Text of a clip of a text track (such a clip has no media).
     """
 
     id: str
@@ -123,11 +175,26 @@ class Clip:
     fade_out: float = 0.0
     link_id: str | None = None
     effects: list[EffectInstance] = field(default_factory=list)
+    position_x: float = 0.5
+    position_y: float = 0.5
+    scale: float = 1.0
+    rotation: float = 0.0
+    text: TextContent | None = None
+
+    @property
+    def is_effect_block(self) -> bool:
+        """True for a clip of an effect track."""
+        return not self.media_id and self.text is None
 
     @property
     def end(self) -> float:
         """Timeline position where the clip ends."""
         return self.start + self.duration
+
+    @property
+    def source_end(self) -> float:
+        """Position in the source media where the clip ends."""
+        return self.in_point + self.duration
 
     def contains(self, time: float) -> bool:
         """Return True if the clip is visible/audible at ``time``."""
@@ -143,11 +210,11 @@ class Track:
     id : str
         Unique identifier.
     kind : str
-        ``VIDEO``, ``AUDIO`` or ``EFFECT``.
+        ``TEXT``, ``VIDEO``, ``AUDIO`` or ``EFFECT``.
     name : str
-        Name displayed in the track header ("Vidéo 1"...).
+        Name displayed in the track header.
     clips : list of Clip
-        Clips sorted by start time; they must never overlap.
+        Clips sorted by start time, never overlapping.
     """
 
     id: str
@@ -159,6 +226,10 @@ class Track:
     def end(self) -> float:
         """End of the last clip of the track."""
         return max((clip.end for clip in self.clips), default=0.0)
+
+    def sort(self) -> None:
+        """Sort clips by start time."""
+        self.clips.sort(key=lambda clip: clip.start)
 
     def clip_at(self, time: float) -> Clip | None:
         """Return the clip playing at ``time``, if any."""
@@ -174,13 +245,14 @@ class Project:
     name : str
         Project name.
     width, height : int
-        Output size (the "Source" resolution of the export tab).
+        Output size ("identique à la source" in the export tab).
     fps : float
         Output frame rate.
     media : list of Media
         Library of imported files.
     tracks : list of Track
-        Display order: video tracks (the top-most one is in front), audio tracks, effect tracks.
+        Text tracks first, then video tracks (the top-most one is displayed in front),
+        then audio tracks, then effect tracks.
     """
 
     name: str
@@ -192,7 +264,7 @@ class Project:
 
     @classmethod
     def create(cls, name: str) -> Project:
-        """Create an empty project with one track of each kind."""
+        """Create an empty project with one video, one audio and one effect track."""
         return cls(name=name, tracks=[Track(new_id(), VIDEO, "Vidéo 1"), Track(new_id(), AUDIO, "Audio 1"),
                                       Track(new_id(), EFFECT, "Effets 1")])
 
@@ -223,29 +295,71 @@ class Project:
         """Return ``(track, clip)`` for a clip identifier."""
         return next(((track, clip) for track, clip in self.iter_clips() if clip.id == clip_id), None)
 
-    # ------------------------------------------------------------- JSON (S6)
-    def to_dict(self) -> dict:
-        """Serialise the project to a JSON compatible dictionary.
+    def linked_clips(self, clip: Clip) -> list[Clip]:
+        """Return the other clips linked to ``clip`` (e.g. the audio of a video)."""
+        if clip.link_id is None:
+            return []
+        return [other for _, other in self.iter_clips() if other.link_id == clip.link_id and other.id != clip.id]
 
-        TODO(S6) "Sauvegarde et chargement .edison":
-            - ``dataclasses.asdict`` converts the nested dataclasses to dictionaries;
-            - add ``"format": "edison"`` and ``"version": PROJECT_FORMAT_VERSION`` (config.py)
-              so that :func:`load_project` can recognise the file.
-        """
-        raise NotImplementedError("TODO(S6): Project.to_dict")
+    def is_media_used(self, media_id: str) -> bool:
+        """Return True if a clip of the timeline uses this media."""
+        return any(clip.media_id == media_id for _, clip in self.iter_clips())
+
+    # ----------------------------------------------------------------- state
+    def timeline_state(self) -> dict:
+        """Return a copy of everything the user can undo (settings and tracks)."""
+        return {
+            "width": self.width,
+            "height": self.height,
+            "fps": self.fps,
+            "tracks": [
+                {"id": t.id, "kind": t.kind, "name": t.name, "clips": [asdict(c) for c in t.clips]}
+                for t in self.tracks
+            ],
+        }
+
+    def restore_timeline_state(self, state: dict) -> None:
+        """Restore a state returned by :meth:`timeline_state`."""
+        self.width = state["width"]
+        self.height = state["height"]
+        self.fps = state["fps"]
+        self.tracks = [
+            Track(t["id"], t["kind"], t["name"], [_clip_from_dict(c) for c in t["clips"]]) for t in state["tracks"]
+        ]
+
+    def to_dict(self) -> dict:
+        """Serialise the project to a JSON compatible dictionary."""
+        return {
+            "format": "edison",
+            "version": PROJECT_FORMAT_VERSION,
+            "name": self.name,
+            "media": [asdict(media) for media in self.media],
+            **self.timeline_state(),
+        }
 
     @classmethod
     def from_dict(cls, data: dict) -> Project:
-        """Build a project from :meth:`to_dict` output.
+        """Build a project from :meth:`to_dict` output."""
+        project = cls(name=data["name"], media=[_build(Media, m) for m in data.get("media", [])])
+        project.restore_timeline_state(data)
+        return project
 
-        TODO(S6): rebuild the dataclasses (Media, Track, Clip, EffectInstance) from the
-        dictionaries. Ignore unknown keys, so that an older Edison can open a newer file.
-        """
-        raise NotImplementedError("TODO(S6): Project.from_dict")
+
+def _build(cls, data: dict):
+    """Instantiate a dataclass, ignoring unknown keys (forward compatibility)."""
+    names = {f.name for f in fields(cls)}
+    return cls(**{key: value for key, value in data.items() if key in names})
+
+
+def _clip_from_dict(data: dict) -> Clip:
+    clip = _build(Clip, data)
+    clip.text = _build(TextContent, data["text"]) if data.get("text") else None
+    clip.effects = [_build(EffectInstance, {**e, "params": dict(e.get("params", {}))}) for e in data.get("effects", [])]
+    return clip
 
 
 def save_project(project: Project, path: str | Path, thumbnail: str | None = None) -> None:
-    """Write a project to a ``.edison`` file (JSON).
+    """Write a project to a ``.edison`` file.
 
     Parameters
     ----------
@@ -254,12 +368,32 @@ def save_project(project: Project, path: str | Path, thumbnail: str | None = Non
     path : str or Path
         Destination file.
     thumbnail : str or None
-        Base64 JPEG shown on the project card of the home page.
-
-    TODO(S6): ``json.dumps(project.to_dict(), ensure_ascii=False, indent=2)``. Write to a
-    temporary file, then ``os.replace`` it: a crash never leaves a half-written project.
+        Base64 JPEG shown on the home page.
     """
-    raise NotImplementedError("TODO(S6): save_project")
+    data = project.to_dict()
+    data["thumbnail"] = thumbnail
+    data["saved_at"] = time.time()
+    path = Path(path)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(temporary, path)  # never leaves a half-written project
+
+
+def read_project_file(path: str | Path) -> dict:
+    """Read the raw content of a ``.edison`` file.
+
+    Raises
+    ------
+    ProjectFileError
+        If the file is missing or is not a valid project.
+    """
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ProjectFileError(f"Impossible de lire le projet : {error}") from error
+    if not isinstance(data, dict) or data.get("format") != "edison":
+        raise ProjectFileError("Ce fichier n'est pas un projet Edison.")
+    return data
 
 
 def load_project(path: str | Path) -> Project:
@@ -268,8 +402,10 @@ def load_project(path: str | Path) -> Project:
     Raises
     ------
     ProjectFileError
-        If the file is missing, is not JSON or is not an Edison project.
-
-    TODO(S6): read the JSON, check ``data["format"] == "edison"``, then ``Project.from_dict``.
+        If the file is missing or is not a valid project.
     """
-    raise NotImplementedError("TODO(S6): load_project")
+    data = read_project_file(path)
+    try:
+        return Project.from_dict(data)
+    except (KeyError, TypeError) as error:
+        raise ProjectFileError("Le fichier projet est incomplet ou corrompu.") from error

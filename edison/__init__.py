@@ -1,3 +1,3 @@
-"""Edison, a simple video editor (IUT de Vannes, R5.A.05 / R5.A.06)."""
+"""Edison, a simple video editor."""
 
 __version__ = "0.1.0"

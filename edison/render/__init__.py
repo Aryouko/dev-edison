@@ -1,1 +1,1 @@
-"""Rendering of the timeline. The preview AND the export use the same functions."""
+"""Rendering of the timeline (preview and export share the same functions)."""

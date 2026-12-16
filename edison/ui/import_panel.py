@@ -1,32 +1,24 @@
-"""Import tab (CDC "Onglet Import"): library of the imported media.
-
-Ready: sort text (top left), type filter (top right), grid of tiles with the "+"
-tile at the beginning or at the end, file dialog, files dropped from the explorer,
-error message listing the accepted formats.
-
-To do: the import itself (``ProjectController.import_files``, S2), the thumbnails
-of the videos and images (S2), the waveform of the audio tiles (S4), the drag to the timeline (S3).
-"""
+"""Import tab: library of imported media."""
 
 import os
 
 from PySide6.QtCore import QMimeData, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox,
-                               QPushButton, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu,
+                               QMessageBox, QPushButton, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
 
 from edison.config import AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
 from edison.media.probe import accepted_formats_text
 from edison.model.project import AUDIO, IMAGE, VIDEO
 from edison.ui import icons, theme
-from edison.ui.painting import draw_cover, draw_pixmap, rounded, to_qimage
 from edison.ui.widgets import ComboBox
+from edison.ui.painting import draw_cover, draw_pixmap, rounded, to_qimage
 from edison.utils import format_time
 
-MEDIA_MIME = "application/x-edison-media"  # drag and drop of a tile: the data is the media id
-ADD_ITEM = "__add__"  # identifier of the "+" tile
+MEDIA_MIME = "application/x-edison-media"
+ADD_ITEM = "__add__"
 
-SORT_OPTIONS = {  # key: (short text of the button, text of the menu)
+SORT_OPTIONS = {
     "recent": ("Plus récents", "Imports les plus récents en premier"),
     "oldest": ("Plus anciens", "Imports les plus anciens en premier"),
     "az": ("A-Z", "A-Z"),
@@ -40,12 +32,12 @@ THUMB_HEIGHT = 84
 
 
 class _MediaDelegate(QStyledItemDelegate):
-    """Draws a tile: thumbnail, name and duration of a media, or the "+" tile."""
+    """Draws a media tile: thumbnail, name and duration (or the "+" tile)."""
 
     def __init__(self, controller, parent=None):
         super().__init__(parent)
         self._controller = controller
-        self._pixmaps: dict[str, QPixmap] = {}  # thumbnails converted once, not at each paint
+        self._pixmaps: dict[str, QPixmap] = {}
 
     def clear_cache(self) -> None:
         self._pixmaps.clear()
@@ -62,7 +54,7 @@ class _MediaDelegate(QStyledItemDelegate):
         media_id = index.data(Qt.ItemDataRole.UserRole)
         if media_id == ADD_ITEM:
             self._paint_add_tile(painter, rect, hovered)
-        elif self._controller.project is not None:
+        else:
             media = self._controller.project.get_media(media_id)
             if media is not None:
                 self._paint_media_tile(painter, rect, media, hovered, selected)
@@ -85,27 +77,38 @@ class _MediaDelegate(QStyledItemDelegate):
         thumb = QRectF(rect.x(), rect.y(), rect.width(), THUMB_HEIGHT)
         path = rounded(thumb, 8)
         painter.fillPath(path, QColor(theme.SURFACE_ALT))
+        painter.save()
+        painter.setClipPath(path)
         preview = self._controller.previews.get(media.id)
-        if media.kind in (VIDEO, IMAGE) and preview is not None:
-            painter.save()
-            painter.setClipPath(path)
+        if media.id in self._controller.missing:
+            painter.fillRect(thumb, QColor(theme.MISSING_CLIP))
+            painter.setPen(QColor(theme.TEXT))
+            painter.drawText(thumb, Qt.AlignmentFlag.AlignCenter, "Fichier introuvable")
+        elif preview is None:
+            painter.setPen(QColor(theme.TEXT_MUTED))
+            painter.drawText(thumb, Qt.AlignmentFlag.AlignCenter, "Chargement…")
+        elif media.kind in (VIDEO, IMAGE):
             draw_cover(painter, thumb, self._video_pixmap(media.id, preview))
-            painter.restore()
-        # TODO(S4): for an audio media, draw its waveform (``waveform_peaks``) instead of the icon.
+        else:
+            self._paint_waveform(painter, thumb, preview)
+        painter.restore()
+        # Kind badge (bottom right), as on the mock-up
         badge = QRectF(thumb.right() - 28, thumb.bottom() - 28, 22, 22)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(theme.PRIMARY))
         painter.drawEllipse(badge)
-        draw_pixmap(painter, badge.adjusted(5, 5, -5, -5), icons.pixmap(BADGE_ICONS[media.kind], theme.TEXT, 12))
+        badge_icon = icons.pixmap(BADGE_ICONS[media.kind], theme.TEXT, 12)
+        draw_pixmap(painter, badge.adjusted(5, 5, -5, -5), badge_icon)
         if selected or hovered:
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(QColor(theme.ACCENT if selected else theme.PRIMARY_LIGHT), 2))
             painter.drawPath(path)
+        # Name and duration
+        painter.setPen(QColor(theme.TEXT))
         font = QFont(painter.font())
         font.setPointSizeF(9)
         font.setBold(True)
         painter.setFont(font)
-        painter.setPen(QColor(theme.TEXT))
         name_rect = QRectF(rect.x() + 2, thumb.bottom() + 6, rect.width() - 4, 18)
         name = painter.fontMetrics().elidedText(media.name, Qt.TextElideMode.ElideMiddle, int(name_rect.width()))
         painter.drawText(name_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, name)
@@ -120,9 +123,20 @@ class _MediaDelegate(QStyledItemDelegate):
             self._pixmaps[media_id] = QPixmap.fromImage(to_qimage(preview))
         return self._pixmaps[media_id]
 
+    @staticmethod
+    def _paint_waveform(painter, rect, peaks) -> None:
+        painter.fillRect(rect, QColor("#241a45"))
+        middle, half = rect.center().y(), rect.height() * 0.38
+        bar = rect.width() / len(peaks)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(theme.PRIMARY_LIGHT))
+        for position, peak in enumerate(peaks):
+            height = max(1.5, float(peak) * half)
+            painter.drawRect(QRectF(rect.x() + position * bar, middle - height, max(bar - 0.6, 0.6), 2 * height))
+
 
 class _MediaList(QListWidget):
-    """Grid of tiles. Tiles can be dragged (to the timeline); files can be dropped from the explorer."""
+    """Grid of media tiles; tiles can be dragged to the timeline, files dropped from the explorer."""
 
     files_dropped = Signal(list)
 
@@ -131,6 +145,7 @@ class _MediaList(QListWidget):
         self.setViewMode(QListWidget.ViewMode.IconMode)
         self.setMovement(QListWidget.Movement.Static)
         self.setResizeMode(QListWidget.ResizeMode.Adjust)
+        self.setFlow(QListWidget.Flow.LeftToRight)
         self.setWrapping(True)
         self.setGridSize(TILE_SIZE)
         self.setUniformItemSizes(True)
@@ -145,7 +160,6 @@ class _MediaList(QListWidget):
         return [MEDIA_MIME]
 
     def mimeData(self, items):
-        """Data of a dragged tile: the media id. The timeline reads it in its ``dropEvent`` (TODO(S3))."""
         data = QMimeData()
         ids = [item.data(Qt.ItemDataRole.UserRole) for item in items]
         ids = [media_id for media_id in ids if media_id != ADD_ITEM]
@@ -166,7 +180,10 @@ class _MediaList(QListWidget):
             event.ignore()
 
     def dragMoveEvent(self, event):
-        self.dragEnterEvent(event)
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            event.ignore()
 
     def dropEvent(self, event):
         paths = [url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()]
@@ -176,7 +193,7 @@ class _MediaList(QListWidget):
 
 
 class ImportPanel(QWidget):
-    """Import tab."""
+    """Import tab: sort and filter controls above the grid of imported media."""
 
     def __init__(self, controller, parent=None):
         super().__init__(parent)
@@ -210,6 +227,10 @@ class ImportPanel(QWidget):
         controls.addStretch()
         controls.addWidget(self._filter)
 
+        self._status = QLabel()
+        self._status.setObjectName("Muted")
+        self._status.hide()
+
         self._delegate = _MediaDelegate(controller, self)
         self._list = _MediaList()
         self._list.setItemDelegate(self._delegate)
@@ -228,15 +249,16 @@ class ImportPanel(QWidget):
         layout.setSpacing(8)
         layout.addLayout(header)
         layout.addLayout(controls)
+        layout.addWidget(self._status)
         layout.addWidget(self._list, 1)
         layout.addWidget(hint)
 
         controller.media_changed.connect(self.refresh)
+        controller.import_progress.connect(self._on_import_progress)
         controller.import_errors.connect(self._show_import_errors)
         self._update_sort_label()
-        self.refresh()
 
-    # ----------------------------------------------------------- sort, filter
+    # ------------------------------------------------------------ sort/filter
     def _build_sort_menu(self) -> QMenu:
         menu = QMenu(self)
         group = QActionGroup(menu)
@@ -266,20 +288,20 @@ class ImportPanel(QWidget):
         return sorted(media, key=lambda m: m.imported_at, reverse=self._sort == "recent")
 
     def refresh(self) -> None:
-        """Rebuild the grid from the library of the project (``media_changed``)."""
+        """Rebuild the grid from the project library."""
         self._delegate.clear_cache()
         self._list.clear()
+        media = self._sorted_media()
         add_item = QListWidgetItem()
         add_item.setData(Qt.ItemDataRole.UserRole, ADD_ITEM)
         add_item.setToolTip("Importer des vidéos, des audios ou des images")
         add_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
-        # CDC: the "+" tile is first in "Imports les plus récents en premier" mode, last otherwise.
-        if self._sort == "recent":
+        if self._sort == "recent":  # "+" first when the most recent imports come first, last otherwise
             self._list.addItem(add_item)
-        for media in self._sorted_media():
+        for entry in media:
             item = QListWidgetItem()
-            item.setData(Qt.ItemDataRole.UserRole, media.id)
-            item.setToolTip(f"{media.name}\n{format_time(media.duration)}")
+            item.setData(Qt.ItemDataRole.UserRole, entry.id)
+            item.setToolTip(f"{entry.name}\n{format_time(entry.duration)}")
             item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsDragEnabled)
             self._list.addItem(item)
         if self._sort != "recent":
@@ -289,7 +311,7 @@ class ImportPanel(QWidget):
 
     # ------------------------------------------------------------ interactions
     def open_file_dialog(self) -> None:
-        """Choose files to import ("+" tile)."""
+        """Choose files to import."""
         def patterns(extensions):
             return " ".join(f"*{ext}" for ext in extensions)
 
@@ -298,7 +320,7 @@ class ImportPanel(QWidget):
             f"Vidéos ({patterns(VIDEO_EXTENSIONS)})",
             f"Audios ({patterns(AUDIO_EXTENSIONS)})",
             f"Images ({patterns(IMAGE_EXTENSIONS)})",
-            "Tous les fichiers (*)",  # lets the user pick a refused file: the error message lists the formats
+            "Tous les fichiers (*)",
         ])
         paths, _ = QFileDialog.getOpenFileNames(self, "Importer des médias", self._last_folder, filters)
         if paths:
@@ -311,10 +333,8 @@ class ImportPanel(QWidget):
 
     def _on_item_double_clicked(self, item) -> None:
         media_id = item.data(Qt.ItemDataRole.UserRole)
-        if media_id != ADD_ITEM:
-            # TODO(S3): add the media at the end of the first track of its kind:
-            # self._controller.add_media_clip(media_id, end_of_that_track)
-            self._controller.todo("Ajouter un média à la trame", "S3")
+        if media_id != ADD_ITEM and media_id not in self._controller.missing:
+            self._controller.append_media(media_id)
 
     def _show_context_menu(self, position) -> None:
         item = self._list.itemAt(position)
@@ -322,12 +342,19 @@ class ImportPanel(QWidget):
         if media_id in (None, ADD_ITEM):
             return
         menu = QMenu(self)
+        add = menu.addAction(icons.icon("plus", size=16), "Ajouter à la fin de la trame")
+        add.setEnabled(media_id not in self._controller.missing)
+        add.triggered.connect(lambda: self._controller.append_media(media_id))
+        menu.addSeparator()
         remove = menu.addAction(icons.icon("trash", size=16), "Retirer du projet")
         remove.triggered.connect(lambda: self._controller.remove_media(media_id))
         menu.exec(self._list.viewport().mapToGlobal(position))
 
+    def _on_import_progress(self, pending: int) -> None:
+        self._status.setVisible(pending > 0)
+        self._status.setText(f"Import en cours ({pending} fichier{'s' if pending > 1 else ''})…")
+
     def _show_import_errors(self, errors: list) -> None:
-        """CDC: a refused file gives an error message listing the accepted formats."""
         lines = "\n".join(f"• {name} : {reason}" for name, reason in errors)
         QMessageBox.warning(
             self, "Import impossible",

@@ -1,8 +1,4 @@
-"""Render area (CDC "Zone de rendu de la vidéo finale"): picture and playback controls.
-
-The widgets are complete and connected to :class:`edison.controller.player.Player`:
-the picture appears when the player emits ``frame_ready`` (TODO(S4) in player.py).
-"""
+"""Render area: real-time picture of the montage and playback controls."""
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
@@ -222,6 +218,7 @@ class _Controls(QWidget):
             fullscreen.clicked.connect(self.fullscreen_requested)
             layout.addWidget(fullscreen)
         player.position_changed.connect(self._update)
+        player.duration_changed.connect(self._update)  # e.g. a project is opened: Play is usable at once
         player.playing_changed.connect(self._update_play_icon)
         self._update_play_icon(False)
         self._update()
@@ -243,10 +240,10 @@ class PreviewPanel(QWidget):
 
     fullscreen_requested = Signal()
 
-    def __init__(self, controller, player, parent=None):
+    def __init__(self, controller, player, view: VideoView | None = None, parent=None):
         super().__init__(parent)
         self._controller = controller
-        self.view = VideoView()
+        self.view = view or VideoView()  # the editing page gives a view where pictures can be moved
         controls = _Controls(player)
         controls.fullscreen_requested.connect(self.fullscreen_requested)
         layout = QVBoxLayout(self)

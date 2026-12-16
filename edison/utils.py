@@ -15,11 +15,6 @@ def format_time(seconds: float, precise: bool = True) -> str:
     -------
     str
         Formatted time, with hours only when needed (``h:mm:ss``).
-
-    Examples
-    --------
-    >>> format_time(83.5)
-    '01:23.50'
     """
     hundredths = int(round(max(0.0, seconds) * 100))
     total_seconds, hundredths = divmod(hundredths, 100)

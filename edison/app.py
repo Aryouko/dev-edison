@@ -12,13 +12,13 @@ from edison.ui.main_window import MainWindow
 
 
 def create_application(argv: list[str]) -> QApplication:
-    """Create the QApplication with the Edison look (graphic charter)."""
+    """Create the QApplication with the Edison look."""
     if sys.platform == "win32":  # own icon in the Windows task bar
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("iut-vannes.edison")
     app = QApplication(argv)
     app.setApplicationName(APP_NAME)
-    app.setOrganizationName(APP_NAME)  # used by QSettings (recent projects)
+    app.setOrganizationName(APP_NAME)
     app.setStyle("Fusion")
     app.setFont(QFont("Segoe UI", 10))
     app.setWindowIcon(QIcon(str(ASSETS_DIR / "logo.png")))

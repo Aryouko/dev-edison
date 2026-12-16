@@ -1,38 +1,41 @@
-"""Editing page (CDC "Page edition"), laid out as on the mock-up:
+"""Editing page: Import/Export tabs, render area and timeline."""
 
-    +---------------------------+-------------------------------+
-    | Import / Export tabs      | Render area                   |
-    | (side panel)              | (preview + playback controls) |
-    +---------------------------+-------------------------------+
-    | Timeline (toolbar + tracks)                               |
-    +-----------------------------------------------------------+
-
-The three areas are separated by splitters: the user can resize them.
-"""
-
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QPushButton, QSplitter, QStackedWidget,
+from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QSplitter, QStackedWidget,
                                QVBoxLayout, QWidget)
 
 from edison.ui.export_panel import ExportPanel
 from edison.ui.import_panel import ImportPanel
+from edison.ui.layer_editor import LayerEditorView
 from edison.ui.preview import PreviewPanel
 from edison.ui.timeline import TimelinePanel
 
 
-def _panel(widget: QWidget) -> QFrame:
-    """Put a widget in a rounded dark frame (style ``QFrame#Panel`` of the theme)."""
-    frame = QFrame()
-    frame.setObjectName("Panel")
-    layout = QVBoxLayout(frame)
-    layout.setContentsMargins(0, 0, 0, 0)
-    layout.addWidget(widget)
-    return frame
+class _Toast(QLabel):
+    """Short message shown at the bottom of the page for a few seconds."""
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.setObjectName("Toast")
+        self.setWordWrap(True)
+        self.setMaximumWidth(520)
+        self._timer = QTimer(self, singleShot=True, interval=3500)
+        self._timer.timeout.connect(self.hide)
+        self.hide()
+
+    def show_message(self, text: str) -> None:
+        self.setText(text)
+        self.adjustSize()
+        parent = self.parentWidget()
+        self.move((parent.width() - self.width()) // 2, parent.height() - self.height() - 28)
+        self.show()
+        self.raise_()
+        self._timer.start()
 
 
 class _SidePanel(QFrame):
-    """Top left area with the "Import" and "Export" tabs (CDC: only these two tabs)."""
+    """Top left area with the "Import" and "Export" tabs."""
 
     def __init__(self, controller, parent=None):
         super().__init__(parent)
@@ -68,26 +71,38 @@ class _SidePanel(QFrame):
 
 
 class EditorPage(QWidget):
-    """Editing page: side panel, render area and timeline."""
+    """Editing page."""
 
     def __init__(self, controller, player, parent=None):
         super().__init__(parent)
         self.setObjectName("Page")
+        self._player = player
         self.side_panel = _SidePanel(controller)
         self.side_panel.setMinimumWidth(300)
-        self.preview = PreviewPanel(controller, player)
-        self.timeline_panel = TimelinePanel(controller, player)
+        preview_frame = QFrame()
+        preview_frame.setObjectName("Panel")
+        self.preview = PreviewPanel(controller, player, LayerEditorView(controller, player))
+        frame_layout = QVBoxLayout(preview_frame)
+        frame_layout.setContentsMargins(0, 0, 0, 0)
+        frame_layout.addWidget(self.preview)
 
         top = QSplitter(Qt.Orientation.Horizontal)
         top.addWidget(self.side_panel)
-        top.addWidget(_panel(self.preview))
+        top.addWidget(preview_frame)
         top.setStretchFactor(1, 1)
         top.setSizes([380, 900])
         top.setChildrenCollapsible(False)
 
+        timeline_frame = QFrame()
+        timeline_frame.setObjectName("Panel")
+        self.timeline_panel = TimelinePanel(controller, player)
+        timeline_layout = QVBoxLayout(timeline_frame)
+        timeline_layout.setContentsMargins(0, 0, 0, 0)
+        timeline_layout.addWidget(self.timeline_panel)
+
         main = QSplitter(Qt.Orientation.Vertical)
         main.addWidget(top)
-        main.addWidget(_panel(self.timeline_panel))
+        main.addWidget(timeline_frame)
         main.setStretchFactor(0, 3)
         main.setStretchFactor(1, 2)
         main.setSizes([520, 380])
@@ -97,7 +112,8 @@ class EditorPage(QWidget):
         layout.setContentsMargins(10, 10, 10, 10)
         layout.addWidget(main)
 
-        # Keyboard shortcuts of the page (inactive while typing in a text field)
+        self._toast = _Toast(self)
+        controller.message.connect(self._toast.show_message)
         self._add_shortcut(Qt.Key.Key_Space, player.toggle)
         self._add_shortcut(Qt.Key.Key_Left, lambda: player.step_frame(-1))
         self._add_shortcut(Qt.Key.Key_Right, lambda: player.step_frame(1))
@@ -110,9 +126,9 @@ class EditorPage(QWidget):
         self.addAction(action)
 
     @property
-    def import_panel(self) -> ImportPanel:
-        return self.side_panel.import_panel
+    def export_panel(self) -> "ExportPanel":
+        return self.side_panel.export_panel
 
     @property
-    def export_panel(self) -> ExportPanel:
-        return self.side_panel.export_panel
+    def import_panel(self) -> "ImportPanel":
+        return self.side_panel.import_panel

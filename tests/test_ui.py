@@ -1,15 +1,19 @@
-"""Interface tests with pytest-qt: the main interface opens and the navigation works."""
+"""Interface tests with pytest-qt."""
+
+from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QSettings
 
-from edison.ui import theme
+from edison.ui import import_panel, theme
 from edison.ui.main_window import MainWindow
+
+ASSETS = Path(__file__).parent / "assets"
 
 
 @pytest.fixture
 def window(qtbot, qapp, tmp_path):
-    QSettings.setDefaultFormat(QSettings.Format.IniFormat)  # settings of the tests in a temporary folder
+    QSettings.setDefaultFormat(QSettings.Format.IniFormat)
     QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(tmp_path / "settings"))
     qapp.setStyleSheet(theme.stylesheet())
     main_window = MainWindow()
@@ -18,19 +22,212 @@ def window(qtbot, qapp, tmp_path):
     main_window.close()
 
 
-def test_application_starts_on_the_home_page(window):
-    assert window.stack.currentWidget() is window.home
-
-
-def test_new_project_opens_the_editing_page(window):
-    window.controller.create_project("Essai")
+def test_create_import_and_undo(qtbot, window):
+    controller = window.controller
+    controller.create_project("Essai")
     window._show_page(window.editor)
-    assert window.stack.currentWidget() is window.editor
-    assert window.header.project_label.text().endswith("Essai")
+    assert Path(controller.path).exists()
+
+    controller.import_files([str(ASSETS / "sample.mp4"), str(ASSETS / "tone.wav")])
+    qtbot.waitUntil(lambda: len(controller.project.media) == 2 and controller.pending_imports == 0, timeout=10000)
+
+    video = next(m for m in controller.project.media if m.kind == "video")
+    controller.add_media_clip(video.id, 0.0)
+    assert controller.project.duration == pytest.approx(video.duration)
+    assert controller.is_dirty
+
+    controller.undo_stack.undo()
+    assert controller.project.duration == 0
+    controller.undo_stack.redo()
+    assert controller.project.duration == pytest.approx(video.duration)
 
 
-def test_features_not_developed_yet_show_a_message(qtbot, window):
-    window.controller.create_project("Essai")
-    with qtbot.waitSignal(window.controller.message, timeout=1000) as blocker:
-        window.controller.cut(1.0)  # editing.cut_clips still raises NotImplementedError
-    assert "À implémenter" in blocker.args[0]
+def test_refused_format_is_reported(qtbot, window, tmp_path, monkeypatch):
+    shown = []
+    monkeypatch.setattr(import_panel.QMessageBox, "warning", lambda *args: shown.append(args[2]))
+    window.controller.create_project("Formats")
+    fake = tmp_path / "document.pdf"
+    fake.write_text("x")
+    window.controller.import_files([str(fake)])
+    assert "document.pdf" in shown[0]
+    assert "mp4" in shown[0]  # the message lists the accepted formats
+
+
+def test_play_works_right_after_opening_a_project(qtbot, window):
+    """Regression: Play had to be preceded by a move of the cursor after opening a project."""
+    from PySide6.QtWidgets import QToolButton
+
+    controller = window.controller
+    controller.create_project("Lecture")
+    controller.import_files([str(ASSETS / "sample.mp4")])
+    qtbot.waitUntil(lambda: bool(controller.project.media) and controller.pending_imports == 0, timeout=10000)
+    controller.add_media_clip(controller.project.media[0].id, 0.0)
+    controller.save()
+    path = controller.path
+    controller.close_project()
+
+    window.open_project(str(path))
+    play = next(b for b in window.editor.preview.findChildren(QToolButton) if b.objectName() == "PlayButton")
+    assert play.isEnabled()
+    play.click()
+    assert window.player.playing
+    window.player.pause()
+
+
+def test_picture_is_moved_and_resized_with_the_mouse(qtbot, window):
+    from PySide6.QtCore import QPoint, Qt
+
+    controller = window.controller
+    controller.create_project("Calques")
+    window._show_page(window.editor)
+    window.resize(1400, 900)
+    controller.import_files([str(ASSETS / "sample.mp4")])
+    qtbot.waitUntil(lambda: bool(controller.project.media) and controller.pending_imports == 0, timeout=10000)
+    video = controller.project.media[0]
+    controller.add_media_clip(video.id, 0.0)
+    clip = controller.project.tracks_of("video")[0].clips[0]
+    controller.select_clips([clip.id])
+    window.player.seek(1.0)
+    view = window.editor.preview.view
+    qtbot.waitUntil(lambda: not view._image.isNull(), timeout=5000)
+
+    start = view._frame_of(clip, video).center().toPoint()
+    qtbot.mousePress(view, Qt.MouseButton.LeftButton, pos=start)
+    qtbot.mouseMove(view, start + QPoint(40, 0))
+    qtbot.mouseMove(view, start + QPoint(80, 30))
+    qtbot.mouseRelease(view, Qt.MouseButton.LeftButton, pos=start + QPoint(80, 30))
+    clip = controller.project.find_clip(clip.id)[1]
+    assert clip.position_x > 0.5 and clip.position_y > 0.5
+
+    corner = view._frame_of(clip, video).bottomRight().toPoint()
+    centre = view._frame_of(clip, video).center().toPoint()
+    qtbot.mousePress(view, Qt.MouseButton.LeftButton, pos=corner)
+    qtbot.mouseMove(view, (corner + centre) / 2)
+    qtbot.mouseRelease(view, Qt.MouseButton.LeftButton, pos=(corner + centre) / 2)
+    assert controller.project.find_clip(clip.id)[1].scale == pytest.approx(0.5, abs=0.05)
+
+    qtbot.mouseDClick(view, Qt.MouseButton.LeftButton, pos=view._frame_of(clip, video).center().toPoint())
+    clip = controller.project.find_clip(clip.id)[1]
+    assert (clip.position_x, clip.position_y, clip.scale) == (0.5, 0.5, 1.0)
+
+
+def test_film_strip_and_key_frames_are_drawn_on_the_clip(qtbot, window):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QColor
+
+    controller = window.controller
+    controller.create_project("Miniatures")
+    window._show_page(window.editor)
+    window.resize(1400, 900)
+    controller.import_files([str(ASSETS / "sample.mp4")])
+    qtbot.waitUntil(lambda: bool(controller.storyboards), timeout=10000)
+    media = controller.project.media[0]
+    controller.add_media_clip(media.id, 1.0)
+    controller.clear_selection()
+    timeline = window.editor.timeline_panel.timeline
+    rect = timeline._clip_rect(0, 1.0, media.duration)
+
+    def pixels():
+        image = timeline.grab().toImage()
+        y = round(rect.center().y()) + 3
+        film = {image.pixelColor(QPoint(x, y)).rgb() for x in range(round(rect.left()) + 40, round(rect.right()) - 5)}
+        mark = image.pixelColor(QPoint(round(rect.left()) + 2, round(rect.bottom()) - 7))
+        return len(film), mark
+
+    colors, mark = pixels()
+    assert colors > 5  # pictures, not a plain block
+    assert mark == QColor(theme.ACCENT)  # the first picture of a video is a key frame
+    controller.storyboards.clear()
+    controller.storyboards_changed.emit()
+    assert pixels()[1] != QColor(theme.ACCENT)
+
+    controller.close_project()
+    assert not controller.storyboards
+
+
+def test_text_is_added_then_modified_with_the_dialog(qtbot, window, monkeypatch):
+    from PySide6.QtGui import QColor
+
+    from edison.ui.text_dialog import TextDialog
+
+    controller, panel = window.controller, window.editor.timeline_panel
+    controller.create_project("Texte")
+    window._show_page(window.editor)
+
+    def answer(write, accept=True):
+        def fake_exec(dialog):
+            write(dialog)
+            dialog._update_preview()
+            assert controller.project.duration == duration_before  # only a copy is modified
+            dialog.accept() if accept else dialog.reject()
+        monkeypatch.setattr(TextDialog, "exec", fake_exec)
+
+    duration_before = 0
+    answer(lambda dialog: dialog.edit.setPlainText("Annulé"), accept=False)
+    panel.text_action.trigger()
+    assert controller.project.duration == 0 and window.player.duration == 0
+
+    def write(dialog):
+        dialog.edit.setPlainText("")
+        assert not dialog.apply_button.isEnabled()
+        dialog.edit.setPlainText("Bonjour")
+        assert dialog.apply_button.isEnabled()
+
+    answer(write)
+    panel.text_action.trigger()
+    (clip,) = controller.project.tracks_of("text")[0].clips
+    assert clip.text.content == "Bonjour" and controller.selected_clips == {clip.id}
+
+    duration_before = controller.project.duration
+    answer(lambda dialog: dialog.editors["color"].set_color(QColor("#00ff00")))
+    panel._on_clip_double_clicked(clip.id)
+    text = controller.project.find_clip(clip.id)[1].text
+    assert (text.content, text.color) == ("Bonjour", "#00ff00")
+    controller.undo_stack.undo()
+    assert controller.project.find_clip(clip.id)[1].text.color == "#ffffff"
+    controller.undo_stack.undo()
+    assert not controller.project.tracks_of("text")
+    assert window.player.duration == 0
+
+
+def test_picture_is_rotated_with_the_mouse(qtbot, window):
+    from PySide6.QtCore import QPointF, Qt
+
+    controller = window.controller
+    controller.create_project("Rotation")
+    window._show_page(window.editor)
+    window.resize(1400, 900)
+    controller.import_files([str(ASSETS / "image.png")])
+    qtbot.waitUntil(lambda: bool(controller.project.media) and controller.pending_imports == 0, timeout=10000)
+    media = controller.project.media[0]
+    controller.add_media_clip(media.id, 0.0)
+    clip_id = controller.project.tracks_of("video")[0].clips[0].id
+    window.player.seek(1.0)
+    view = window.editor.preview.view
+    qtbot.waitUntil(lambda: not view._image.isNull(), timeout=5000)
+
+    def clip():
+        return controller.project.find_clip(clip_id)[1]
+
+    def turn(angle):
+        """Drag the rotation handle by this angle around the centre."""
+        frame = view._frame_of(clip(), media)
+        start = view._turned(view._rotation_handle(frame, clip().rotation), frame, clip().rotation)
+        end = view._turned(start, frame, angle)
+        qtbot.mousePress(view, Qt.MouseButton.LeftButton, pos=start.toPoint())
+        qtbot.mouseMove(view, end.toPoint())
+        qtbot.mouseRelease(view, Qt.MouseButton.LeftButton, pos=end.toPoint())
+
+    turn(92)  # full size picture: the handle is inside; close to 90 degrees: snaps
+    assert clip().rotation == 90
+    controller.undo_stack.undo()
+    assert clip().rotation == 0
+    controller.set_transform(clip_id, 0.5, 0.5, 0.4)
+    turn(30)
+    assert clip().rotation == pytest.approx(30, abs=2)
+    frame = view._frame_of(clip(), media)
+    corner = view._turned(frame.topRight(), frame, clip().rotation)
+    assert view._handle_at(clip(), frame, corner) == "scale"
+    assert view._handle_at(clip(), frame, frame.topRight() - QPointF(2, -2)) != "scale"  # its place before the rotation
+    qtbot.mouseDClick(view, Qt.MouseButton.LeftButton, pos=frame.center().toPoint())
+    assert (clip().rotation, clip().scale) == (0, 1)

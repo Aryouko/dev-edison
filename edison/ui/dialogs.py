@@ -1,4 +1,4 @@
-"""Small dialogs: project name (new project, rename) and clip volume (menu "Volume", S4)."""
+"""Small dialogs: project name, clip volume."""
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSlider, QVBoxLayout, QWidget

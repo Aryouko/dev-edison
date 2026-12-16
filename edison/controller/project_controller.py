@@ -1,82 +1,119 @@
+"""Project controller: owns the open project, the selection and the undo history.
 
-"""Project controller: open project, media library, selection, editing actions.
-
-Signals (Observer pattern of the CDC): the views connect to them and refresh.
-* ``project_changed``  -> the timeline content changed (repaint the timeline, render again);
-* ``media_changed``    -> the library changed (rebuild the "Import" tab);
-* ``selection_changed``-> the selection changed;
-* ``message``          -> short text shown at the bottom of the window.
-
-Every timeline change goes through :meth:`ProjectController._edit`.
+Every timeline change goes through :meth:`ProjectController._edit`, which runs a
+pure function of :mod:`edison.model.editing` and pushes an undoable command.
+The views listen to the signals of this class (Observer pattern).
 """
 
 from __future__ import annotations
 
+import base64
 import logging
+import os
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, Slot
-from PySide6.QtGui import QUndoStack
+from PySide6.QtCore import QBuffer, QIODevice, QObject, QRunnable, QThreadPool, Signal
+from PySide6.QtGui import QImage, QUndoCommand, QUndoStack
 
-from edison.media.audio import AudioStore
+from edison.config import WAVEFORM_RATE
+from edison.controller.recent import add_recent_project, unique_project_path
+from edison.media.audio import AudioStore, waveform_peaks
 from edison.media.probe import UnsupportedMediaError, is_supported, probe_media, video_thumbnail
+from edison.media.storyboard import Storyboard, build_storyboard
 from edison.model import editing
 from edison.model.editing import EditError
-from edison.model.project import Project
+from edison.model.project import IMAGE, TEXT, VIDEO, Media, Project, TextContent, load_project, save_project
+from edison.render.audio_effects import AudioEffectCache
+from edison.render.renderer import MediaSources, render_frame
+from edison.utils import fit_size
 
 logger = logging.getLogger(__name__)
 
+THUMBNAIL_BINS = 120  # waveform drawn on the library tile of an audio file
+
+
+class _SnapshotCommand(QUndoCommand):
+    """Undoable command storing the timeline before and after an edit."""
+
+    def __init__(self, controller: ProjectController, text: str, before: dict, after: dict):
+        super().__init__(text)
+        self._controller = controller
+        self._before = before
+        self._after = after
+
+    def undo(self):
+        self._controller._restore(self._before)
+
+    def redo(self):
+        self._controller._restore(self._after)
+
 
 class _ImportSignals(QObject):
-    """Signals of an import task (a QRunnable is not a QObject and cannot have signals)."""
-
-    imported = Signal(int, object, object)  # batch number, Media, thumbnail (numpy array or None)
-    failed = Signal(int, str, str)  # batch number, file name, reason
-    finished = Signal(int, object)  # batch number, the task itself
+    finished = Signal(object, object, object, object)  # task, media, preview, waveform
+    failed = Signal(object, str)  # task, reason
 
 
 class _ImportTask(QRunnable):
-    """Analyse one file in a worker thread: ``probe_media`` then ``video_thumbnail``.
+    """Background import: read the file, decode its audio, make its thumbnail."""
 
-    The results go back to the main thread through the signals (queued connections).
-    """
-
-    def __init__(self, batch: int, path: str, audio_store: AudioStore | None = None):
+    def __init__(self, generation: int, path: str, media: Media | None, store: AudioStore):
         super().__init__()
-        self.batch = batch
-        self.path = path
+        self.setAutoDelete(False)  # kept alive by the controller until its result is handled
         self.signals = _ImportSignals()
-        self.audio_store = audio_store
+        self.generation = generation
+        self.path = path
+        self.reload = media is not None  # the media is already known when a saved project is reopened
+        self._media = media
+        self._store = store
 
-    def run(self) -> None:
-        name = Path(self.path).name
+    def run(self):
         try:
-            media = probe_media(self.path)
-            thumbnail = video_thumbnail(media)
-            if media.has_audio:
-                self.audio_store.load(media)
-            # TODO(S4): self.audio_store.load(media) when the media has sound.
+            media = self._media or probe_media(self.path)
+            samples = self._store.load(media) if media.has_audio else None
+            if media.kind in (VIDEO, IMAGE):
+                preview = video_thumbnail(media)
+            else:
+                preview = waveform_peaks(samples, THUMBNAIL_BINS)
+            waveform = None
+            if samples is not None:
+                waveform = waveform_peaks(samples, max(1, int(media.duration * WAVEFORM_RATE)))
         except UnsupportedMediaError as error:
-            self.signals.failed.emit(self.batch, name, str(error))
-        except Exception:  # noqa: BLE001 - a worker thread must never crash the application
-            logger.exception("Import failed: %s", self.path)
-            self.signals.failed.emit(self.batch, name, "Erreur inattendue pendant l'analyse.")
-        else:
-            self.signals.imported.emit(self.batch, media, thumbnail)
-        finally:
-            self.signals.finished.emit(self.batch, self)
+            self.signals.failed.emit(self, str(error))
+            return
+        except Exception as error:  # FFmpeg can fail in many ways on broken files
+            logger.exception("Import of %s failed", self.path)
+            self.signals.failed.emit(self, f"Fichier illisible ({error}).")
+            return
+        self.signals.finished.emit(self, media, preview, waveform)
 
 
+class _StoryboardSignals(QObject):
+    finished = Signal(object, object)  # task, storyboard or None
 
-class _ImportBatch:
-    """Files given to one call of ``import_files``: errors are shown together at the end."""
 
-    def __init__(self, project: Project, remaining: int, errors: list):
-        self.project = project
-        self.remaining = remaining
-        self.errors = errors
-        self.imported = 0
+class _StoryboardTask(QRunnable):
+    """Background reading of the film strip and key frames of a video (after its import)."""
+
+    def __init__(self, controller: ProjectController, media: Media):
+        super().__init__()
+        self.setAutoDelete(False)  # kept alive by the controller until its result is handled
+        self.signals = _StoryboardSignals()
+        self.generation = controller._generation
+        self.media = media
+        self._controller = controller
+
+    def _is_cancelled(self) -> bool:
+        return self.generation != self._controller._generation  # the project was closed
+
+    def run(self):
+        storyboard = None
+        try:
+            storyboard = build_storyboard(self.media, self._is_cancelled)
+        except Exception:  # only decorative: the clip stays plain
+            logger.exception("Cannot read the pictures of %s", self.media.path)
+        self.signals.finished.emit(self, storyboard)
 
 
 class ProjectController(QObject):
@@ -85,274 +122,439 @@ class ProjectController(QObject):
     project_opened = Signal()
     project_closed = Signal()
     project_renamed = Signal()
-    project_changed = Signal()
-    media_changed = Signal()
+    project_changed = Signal()  # timeline content or media changed
+    media_changed = Signal()  # library content or thumbnails changed
+    storyboards_changed = Signal()  # film strip of a video ready
     selection_changed = Signal()
     dirty_changed = Signal()
-    import_errors = Signal(list)  # list of (file name, reason): shown with the accepted formats
-    message = Signal(str)
+    import_progress = Signal(int)  # number of imports in progress
+    import_errors = Signal(list)  # list of (file name, reason)
+    missing_media = Signal(list)  # names of files not found when opening
+    message = Signal(str)  # short information for the user
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.project: Project | None = None
-        self.path: Path | None = None  # .edison file of the project (None until saved)
-        self.undo_stack = QUndoStack(self)  # TODO(S5): filled by _edit (Undo/Redo)
+        self.path: Path | None = None
+        self.last_saved: datetime | None = None
+        self.undo_stack = QUndoStack(self)
         self.undo_stack.cleanChanged.connect(lambda _clean: self.dirty_changed.emit())
         self.audio_store = AudioStore()
-        self.previews: dict[str, np.ndarray] = {}  # media id -> thumbnail shown in the "Import" tab
+        self.previews: dict[str, np.ndarray] = {}  # thumbnail (video) or waveform peaks (audio)
+        self.waveforms: dict[str, np.ndarray] = {}  # WAVEFORM_RATE peaks per second of each media with sound
+        self.storyboards: dict[str, Storyboard] = {}  # film strip and key frames of each video
+        self.audio_effects = AudioEffectCache(self.audio_store)
+        self.missing: set[str] = set()
         self.selected_clips: set[str] = set()
-        self.selected_junction: tuple[str, str, str] | None = None  # (track id, left clip id, right clip id)
-        self._thread_pool = QThreadPool.globalInstance()
-        self._import_batches: dict[int, _ImportBatch] = {}
-        self._import_tasks: set[_ImportTask] = set()  # keeps the tasks (and their signals) alive
-        self._next_batch = 0
+        self.selected_junction: tuple[str, str, str] | None = None  # track, left clip, right clip
+        self._extra_dirty = False  # changes outside the undo history (import, rename)
+        self._pool = QThreadPool(self)
+        self._pool.setMaxThreadCount(2)
+        self._tasks: set[_ImportTask] = set()
+        self._storyboard_pool = QThreadPool(self)  # separate: a long video must not delay the imports
+        self._storyboard_pool.setMaxThreadCount(1)
+        self._storyboard_tasks: set[_StoryboardTask] = set()
+        self._generation = 0  # results of imports started for a previous project are ignored
+        self._errors: list[tuple[str, str]] = []
 
-    # ================================================================ helpers
-    def todo(self, feature: str, sprint: str) -> None:
-        """Tell the user that a feature is not developed yet.
-
-        Remove the call when the feature is implemented. ``git grep "todo("`` lists them.
-        """
-        logger.info("Not implemented yet (%s): %s", sprint, feature)
-        self.message.emit(f"« {feature} » : à implémenter (sprint {sprint}).")
-
+    # ================================================================ state
     @property
     def is_dirty(self) -> bool:
-        """True if the project has unsaved changes (asks for confirmation before closing)."""
-        # TODO(S6): also True after an import or a rename (changes outside the undo history).
-        return self.project is not None and not self.undo_stack.isClean()
+        """True if the project has unsaved changes."""
+        return self.project is not None and (self._extra_dirty or not self.undo_stack.isClean())
 
-    # ========================================================= project files
+    @property
+    def pending_imports(self) -> int:
+        """Number of imports in progress."""
+        return len(self._tasks)
+
+    def _mark_dirty(self) -> None:
+        self._extra_dirty = True
+        self.dirty_changed.emit()
+
+    # ======================================================== project files
     def create_project(self, name: str) -> None:
-        """Create a project and open it (home page card "+").
+        """Create a project in the default folder and open it."""
+        self._open(Project.create(name.strip()), unique_project_path(name))
+        self.save()
 
-        TODO(S6): give it a file in ``config.projects_dir()`` (see ``recent.unique_project_path``)
-        and save it right away, so that "Enregistrer" always knows where to write.
+    def open_project(self, path: str | Path) -> None:
+        """Open a ``.edison`` file.
+
+        Raises
+        ------
+        ProjectFileError
+            If the file is not a valid project.
         """
+        project = load_project(path)
+        self._open(project, Path(path))
+        self.last_saved = datetime.fromtimestamp(Path(path).stat().st_mtime)
+        self.dirty_changed.emit()
+        missing = [media.name for media in project.media if media.id in self.missing]
+        if missing:
+            self.missing_media.emit(missing)
+
+    def _open(self, project: Project, path: Path) -> None:
         self.close_project()
-        self.project = Project.create(name.strip())
+        self.project, self.path = project, path
+        for media in project.media:
+            if os.path.exists(media.path):
+                self._start_import(media.path, media)
+            else:
+                self.missing.add(media.id)
+        add_recent_project(path)
         self.project_opened.emit()
         self.project_changed.emit()
         self.media_changed.emit()
-
-    def open_project(self, path: str | Path) -> None:
-        """Open a ``.edison`` file ("Ouvrir un projet", card of the home page, "Projets récents").
-
-        TODO(S6): ``load_project(path)`` (raises ProjectFileError), then the same steps as
-        :meth:`create_project`; decode again the media of the project in the background.
-        """
-        self.todo("Ouvrir un projet", "S6")
-
-    def save(self, path: str | Path | None = None) -> None:
-        """Save the project ("Enregistrer", or "Enregistrer sous" with ``path``).
-
-        TODO(S6): ``save_project(self.project, path or self.path)``, then
-        ``self.undo_stack.setClean()`` (no more unsaved changes) and ``add_recent_project``.
-        """
-        self.todo("Enregistrer le projet", "S6")
-
-    def rename(self, name: str) -> None:
-        """Rename the project ("Renommer le projet", Ctrl+R).
-
-        TODO(S3): change ``self.project.name`` and emit ``project_renamed`` (the header shows the name).
-        """
-        self.todo("Renommer le projet", "S3")
+        self.selection_changed.emit()
 
     def close_project(self) -> None:
         """Close the current project (without saving)."""
         if self.project is None:
             return
-        self.project = self.path = None
+        self._generation += 1
+        self.project = self.path = self.last_saved = None
         self.undo_stack.clear()
+        self._extra_dirty = False
+        self.audio_store.clear()
+        self.audio_effects.clear()
         self.previews.clear()
+        self.waveforms.clear()
+        self.storyboards.clear()
+        self.missing.clear()
         self.selected_clips.clear()
         self.selected_junction = None
-        # TODO(S4): self.audio_store.clear()
+        self._errors.clear()
         self.project_closed.emit()
         self.dirty_changed.emit()
 
-    # ========================================================= media library
-    def import_files(self, paths: list[str]) -> None:
-        """Import files into the library ("+" tile, or files dropped from the explorer).
+    def save(self, path: str | Path | None = None) -> None:
+        """Save the project (to ``path`` for "Enregistrer sous").
 
-        Refused extensions are reported at once; the other files are analysed in worker
-        threads (``QThreadPool``), so the interface does not freeze. Each result comes back in
-        the main thread (:meth:`_on_media_imported`); the errors of the whole selection are
-        shown together with ``import_errors`` when the last file is done.
+        Raises
+        ------
+        OSError
+            If the file cannot be written.
         """
-        if self.project is None or not paths:
+        target = Path(path) if path else self.path
+        save_project(self.project, target, thumbnail=self._thumbnail())
+        self.path = target
+        self.last_saved = datetime.now()
+        self._extra_dirty = False
+        self.undo_stack.setClean()
+        add_recent_project(target)
+        self.dirty_changed.emit()
+
+    def rename(self, name: str) -> None:
+        """Rename the project."""
+        name = name.strip()
+        if self.project is None or not name or name == self.project.name:
             return
-        errors = []
-        accepted = []
+        self.project.name = name
+        self._mark_dirty()
+        self.project_renamed.emit()
+
+    def _thumbnail(self) -> str | None:
+        """Base64 JPEG of the first picture of the montage, shown on the home page."""
+        clips = [clip for track, clip in self.project.iter_clips() if track.kind in (VIDEO, TEXT)]
+        if not clips:
+            return None
+        width, height = fit_size(self.project.width, self.project.height, 320, 180)
+        sources = MediaSources()
+        try:
+            frame = render_frame(self.project, min(c.start for c in clips), width, height, sources)
+        finally:
+            sources.close()
+        image = QImage(frame.data, width, height, 3 * width, QImage.Format.Format_RGB888)
+        buffer = QBuffer()
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        image.save(buffer, "JPG", 80)
+        return base64.b64encode(bytes(buffer.data())).decode("ascii")
+
+    # ======================================================== media library
+    def import_files(self, paths: list[str]) -> None:
+        """Import files in the background. Refused files are reported with :attr:`import_errors`."""
+        if self.project is None:
+            return
+        known = {os.path.normcase(media.path) for media in self.project.media}
         for path in paths:
-            if is_supported(path):
-                accepted.append(str(path))
+            name = Path(path).name
+            if not is_supported(path):
+                self._errors.append((name, "Format non pris en charge."))
+            elif os.path.normcase(str(Path(path).resolve())) in known:
+                self.message.emit(f"« {name} » est déjà dans le projet.")
             else:
-                errors.append((Path(path).name, "Format non pris en charge."))
-        if not accepted:
-            self.import_errors.emit(errors)
+                self._start_import(path)
+        self._report_errors()
+
+    def _start_import(self, path: str, media: Media | None = None) -> None:
+        task = _ImportTask(self._generation, path, media, self.audio_store)
+        # Bound methods of this QObject: the slots run in the main thread (queued connection).
+        task.signals.finished.connect(self._on_import_finished)
+        task.signals.failed.connect(self._on_import_failed)
+        self._tasks.add(task)
+        self._pool.start(task)
+        self.import_progress.emit(len(self._tasks))
+
+    def _on_import_finished(self, task, media, preview, waveform) -> None:
+        self._tasks.discard(task)
+        self.import_progress.emit(len(self._tasks))
+        if task.generation != self._generation:
             return
-
-        batch = self._next_batch
-        self._next_batch += 1
-        self._import_batches[batch] = _ImportBatch(self.project, len(accepted), errors)
-        self.message.emit(f"Import de {len(accepted)} fichier(s)...")
-        for path in accepted:
-            task = _ImportTask(batch, path, self.audio_store)
-            task.setAutoDelete(False)  # Python keeps the task until ``finished``
-            task.signals.imported.connect(self._on_media_imported)
-            task.signals.failed.connect(self._on_import_failed)
-            task.signals.finished.connect(self._on_import_task_finished)
-            self._import_tasks.add(task)
-            self._thread_pool.start(task)
-
-    @property
-    def is_importing(self) -> bool:
-        """True while files are being analysed."""
-        return bool(self._import_batches)
-
-    @Slot(int, object, object)
-    def _on_media_imported(self, batch: int, media, thumbnail) -> None:
-        current = self._import_batches.get(batch)
-        if current is None or current.project is not self.project:
-            return  # the project was closed during the import
-        self.project.media.append(media)
-        if thumbnail is not None:
-            self.previews[media.id] = thumbnail
-        current.imported += 1
+        if not task.reload:
+            if media.kind == VIDEO and not any(m.kind == VIDEO for m in self.project.media):
+                # The first video gives its size and frame rate to the project.
+                self.project.width, self.project.height = media.width - media.width % 2, media.height - media.height % 2
+                self.project.fps = media.fps or self.project.fps
+            self.project.media.append(media)
+            self._mark_dirty()
+        self.previews[media.id] = preview
+        if waveform is not None:
+            self.waveforms[media.id] = waveform
+        if media.kind == VIDEO:
+            self._start_storyboard(media)
         self.media_changed.emit()
+        self.project_changed.emit()
+        self._report_errors()
 
-    @Slot(int, str, str)
-    def _on_import_failed(self, batch: int, name: str, reason: str) -> None:
-        current = self._import_batches.get(batch)
-        if current is not None:
-            current.errors.append((name, reason))
+    def _start_storyboard(self, media: Media) -> None:
+        task = _StoryboardTask(self, media)
+        task.signals.finished.connect(self._on_storyboard_finished)
+        self._storyboard_tasks.add(task)
+        self._storyboard_pool.start(task)
 
-    @Slot(int, object)
-    def _on_import_task_finished(self, batch: int, task) -> None:
-        self._import_tasks.discard(task)
-        current = self._import_batches.get(batch)
-        if current is None:
+    def _on_storyboard_finished(self, task, storyboard) -> None:
+        self._storyboard_tasks.discard(task)
+        if storyboard is None or task.generation != self._generation or not self.project.get_media(task.media.id):
             return
-        current.remaining -= 1
-        if current.remaining > 0:
-            return
-        del self._import_batches[batch]
-        if current.project is not self.project:
-            return
-        if current.imported:
-            self.message.emit(f"{current.imported} média(s) importé(s).")
-        if current.errors:
-            self.import_errors.emit(current.errors)
+        self.storyboards[task.media.id] = storyboard
+        self.storyboards_changed.emit()
+
+    def _on_import_failed(self, task, reason) -> None:
+        self._tasks.discard(task)
+        self.import_progress.emit(len(self._tasks))
+        if task.generation == self._generation:
+            self._errors.append((Path(task.path).name, reason))
+            self._report_errors()
+
+    def _report_errors(self) -> None:
+        if self._errors and not self._tasks:
+            errors, self._errors = self._errors, []
+            self.import_errors.emit(errors)
 
     def remove_media(self, media_id: str) -> None:
-        """Remove a media from the library (refused if a clip of the timeline uses it)."""
-        self.todo("Retirer un média", "S3")
+        """Remove a media from the library (only if no clip uses it)."""
+        if self.project is None:
+            return
+        if self.project.is_media_used(media_id):
+            self.message.emit("Ce média est utilisé dans la trame : supprimez d'abord ses clips.")
+            return
+        self.project.media = [media for media in self.project.media if media.id != media_id]
+        self.previews.pop(media_id, None)
+        self.waveforms.pop(media_id, None)
+        self.storyboards.pop(media_id, None)
+        self.audio_store.discard(media_id)
+        self._mark_dirty()
+        self.media_changed.emit()
+        self.project_changed.emit()
 
-    # ================================================================ editing
+    # ============================================================== editing
     def _edit(self, text: str, operation, *args):
-        """Run an editing function of :mod:`edison.model.editing` on the project.
+        """Run an editing function as an undoable command.
 
         Parameters
         ----------
         text : str
-            Name of the action (will be shown in the tooltip of the "Annuler" button).
+            Name of the action (shown in the undo button tooltip).
         operation : callable
-            Editing function taking the project first.
+            Function of :mod:`edison.model.editing` taking the project first.
 
         Returns
         -------
         object
-            Result of ``operation``, or None if the edit was refused.
-
-        TODO(S5) "Undo/Redo: Command pattern via QUndoStack": store
-        ``before`` = a copy of the tracks before the operation and ``after`` = after it, then
-        ``self.undo_stack.push(command)`` with a ``QUndoCommand`` whose ``undo()`` restores
-        ``before`` and ``redo()`` restores ``after`` (and emits ``project_changed``).
+            Result of ``operation``, or None if it raised :class:`EditError`.
         """
         if self.project is None:
             return None
+        before = self.project.timeline_state()
         try:
             result = operation(self.project, *args)
-        except EditError as error:  # refused edit: explain why
+        except EditError as error:
             self.message.emit(str(error))
             return None
-        except NotImplementedError as error:  # function of editing.py still to write
-            self.message.emit(f"À implémenter : {error}")
-            return None
-        self.project_changed.emit()
+        after = self.project.timeline_state()
+        if after != before:
+            self.undo_stack.push(_SnapshotCommand(self, text, before, after))
         return result
 
+    def _restore(self, state: dict) -> None:
+        """Called by undo/redo: restore a timeline state and refresh the views."""
+        self.project.restore_timeline_state(state)
+        existing = {clip.id for _, clip in self.project.iter_clips()}
+        self.selected_clips &= existing
+        if self.selected_junction and not {self.selected_junction[1], self.selected_junction[2]} <= existing:
+            self.selected_junction = None
+        self.project_changed.emit()
+        self.selection_changed.emit()
+
     def add_media_clip(self, media_id: str, start: float, track_id: str | None = None) -> None:
-        """Place a media on the timeline (drop from the "Import" tab, double-click on a tile)."""
+        """Place a media of the library on the timeline."""
+        media = self.project.get_media(media_id) if self.project else None
+        if media is None:
+            return
+        clips = self._edit("Ajouter un clip", editing.add_media, media, max(0.0, start), track_id)
+        if clips:
+            self.select_clips([clip.id for clip in clips])
+
+    def append_media(self, media_id: str) -> None:
+        """Add a media at the end of the timeline (double-click in the library)."""
         media = self.project.get_media(media_id) if self.project else None
         if media is not None:
-            self._edit("Ajouter un clip", editing.add_media, media, start, track_id)
+            self.add_media_clip(media_id, editing.append_position(self.project, media))
 
-    def move_clips(self, clip_ids, delta: float, target_track_id: str | None = None) -> None:
+    def move_clips(self, clip_ids, delta: float, dragged_id: str, target_track_id: str) -> None:
         """Move clips (drag and drop in the timeline)."""
-        self._edit("Déplacer", editing.move_clips, set(clip_ids), delta, target_track_id)
+        self._edit("Déplacer", editing.move_clips, set(clip_ids), delta, dragged_id, target_track_id)
 
     def trim_clip(self, clip_id: str, edge: str, delta: float) -> None:
         """Move an edge of a clip."""
         self._edit("Rogner", editing.trim_clip, clip_id, edge, delta)
 
     def cut(self, time: float) -> None:
-        """Tool "Cut": cut the selected clips at the cursor position."""
-        self._edit("Couper", editing.cut_clips, set(self.selected_clips), time)
+        """Cut the selected clips at ``time`` (every clip under the cursor if nothing is selected)."""
+        if self.project is None:
+            return
+        clip_ids = self.selected_clips or editing.clips_at(self.project, time)
+        self._edit("Couper", editing.cut_clips, editing.expand_links(self.project, clip_ids), time)
+
+    def can_cut(self, time: float) -> bool:
+        """Return True if :meth:`cut` would cut at least one clip."""
+        if self.project is None:
+            return False
+        clip_ids = self.selected_clips or editing.clips_at(self.project, time)
+        return any(
+            clip.start + editing.MIN_CLIP_DURATION <= time <= clip.end - editing.MIN_CLIP_DURATION
+            for _, clip in self.project.iter_clips() if clip.id in clip_ids
+        )
 
     def delete_selection(self) -> None:
-        """Tool "Poubelle": delete the selected clips."""
+        """Delete the selected clips."""
         if self.selected_clips:
             self._edit("Supprimer", editing.delete_clips, set(self.selected_clips))
             self.clear_selection()
 
+    def can_merge(self) -> bool:
+        """Return True if the selected junction can be merged."""
+        if self.project is None or self.selected_junction is None:
+            return False
+        track_id, left_id, right_id = self.selected_junction
+        track = self.project.get_track(track_id)
+        clips = {clip.id: clip for clip in track.clips} if track else {}
+        return left_id in clips and right_id in clips and editing.can_merge(clips[left_id], clips[right_id])
+
     def merge_selected_junction(self) -> None:
-        """Tool "Fusionner": merge the two clips on each side of the selected junction."""
+        """Merge the two clips on each side of the selected junction."""
         if self.selected_junction is None:
             self.message.emit("Cliquez d'abord sur la jonction entre deux clips collés.")
             return
-        self._edit("Fusionner", editing.merge_clips, *self.selected_junction)
+        track_id, left_id, right_id = self.selected_junction
+        self._edit("Fusionner", editing.merge_clips, track_id, left_id, right_id)
+        if self.project.find_clip(right_id) is None:
+            self.select_clips([left_id])
 
     def unlink_clip(self, clip_id: str) -> None:
-        """Menu "Séparer la piste audio et vidéo"."""
+        """Separate the audio and the video of a clip."""
         self._edit("Séparer l'audio et la vidéo", editing.unlink_clips, clip_id)
+        self.select_clips([clip_id])
 
     def duplicate_clips(self, clip_ids) -> None:
-        """Menu "Dupliquer"."""
-        self._edit("Dupliquer", editing.duplicate_clips, set(clip_ids))
+        """Duplicate clips after themselves."""
+        copies = self._edit("Dupliquer", editing.duplicate_clips, editing.expand_links(self.project, clip_ids))
+        if copies:
+            self.select_clips(copies)
 
     def set_volume(self, clip_ids, volume: float) -> None:
-        """Menu "Volume"."""
+        """Change the volume of clips."""
         self._edit("Volume", editing.set_volume, set(clip_ids), volume)
 
+    def set_transform(self, clip_id: str, position_x: float, position_y: float, scale: float,
+                      rotation: float | None = None) -> None:
+        """Move, resize and rotate a picture in the render area."""
+        self._edit("Déplacer dans l'image", editing.set_transform, clip_id, position_x, position_y, scale,
+                   rotation)
+
+    def rotate_clips(self, clip_ids, angle: float) -> None:
+        """Turn pictures by ``angle`` degrees clockwise."""
+        self._edit("Pivoter", editing.rotate_clips, set(clip_ids), angle)
+
+    def reset_rotation(self, clip_ids) -> None:
+        """Put pictures back upright."""
+        self._edit("Remettre droit", editing.reset_rotation, set(clip_ids))
+
     def set_fades(self, clip_id: str, fade_in: float, fade_out: float) -> None:
-        """Menu "Fondu entrant / sortant"."""
+        """Change the fades of a clip."""
         self._edit("Fondu", editing.set_fades, clip_id, fade_in, fade_out)
 
+    # ---------------------------------------------------------------- texts
+    def add_text(self, start: float, text: TextContent) -> None:
+        """Place a text on a text track."""
+        clip = self._edit("Ajouter un texte", editing.add_text, start, text)
+        if clip is not None:
+            self.select_clips([clip.id])
+
+    def set_text(self, clip_id: str, text: TextContent) -> None:
+        """Change a text or its style."""
+        self._edit("Modifier le texte", editing.set_text, clip_id, text)
+
+    # -------------------------------------------------------------- effects
     def add_effect(self, clip_ids, effect_type: str, params: dict) -> None:
-        """Button "Appliquer" of the effects pop-up."""
+        """Apply an effect to clips."""
         self._edit("Ajouter un effet", editing.add_effect, set(clip_ids), effect_type, params)
 
-    # ============================================================== selection
-    def select_clips(self, clip_ids, toggle: bool = False) -> None:
-        """Select clips (``toggle``: Ctrl + click adds or removes them).
+    def add_effect_block(self, start: float, effect_type: str, params: dict) -> None:
+        """Place an effect block on an effect track (the effect applies to the whole picture)."""
+        block = self._edit("Ajouter un effet", editing.add_effect_block, start, effect_type, params)
+        if block is not None:
+            self.select_clips([block.id])
 
-        TODO(S3): also select the linked clips (same ``link_id``), they move together.
-        """
-        clip_ids = set(clip_ids)
-        self.selected_clips = self.selected_clips ^ clip_ids if toggle else clip_ids
+    def update_effect(self, clip_id: str, effect_id: str, params: dict) -> None:
+        """Change the settings of an applied effect."""
+        self._edit("Modifier l'effet", editing.update_effect, clip_id, effect_id, params)
+
+    def remove_effect(self, clip_id: str, effect_id: str) -> None:
+        """Remove an applied effect."""
+        self._edit("Retirer l'effet", editing.remove_effect, clip_id, effect_id)
+
+    def add_track(self, kind: str) -> None:
+        """Add an empty track."""
+        self._edit("Ajouter une piste", editing.add_track, kind)
+
+    def remove_track(self, track_id: str) -> None:
+        """Remove an empty track."""
+        self._edit("Supprimer la piste", editing.remove_track, track_id)
+
+    # ============================================================ selection
+    def select_clips(self, clip_ids, toggle: bool = False) -> None:
+        """Select clips (their linked clips are selected with them)."""
+        if self.project is None:
+            return
+        clip_ids = editing.expand_links(self.project, clip_ids)
+        if toggle:
+            already = clip_ids <= self.selected_clips
+            self.selected_clips = self.selected_clips - clip_ids if already else self.selected_clips | clip_ids
+        else:
+            self.selected_clips = clip_ids
         self.selected_junction = None
         self.selection_changed.emit()
 
     def select_junction(self, track_id: str, left_id: str, right_id: str) -> None:
-        """Select the junction between two touching clips (needed by the tool "Fusionner")."""
+        """Select the junction between two touching clips (for the merge tool)."""
         self.selected_clips = set()
         self.selected_junction = (track_id, left_id, right_id)
         self.selection_changed.emit()
 
     def clear_selection(self) -> None:
-        """Deselect everything (click on an empty place)."""
+        """Deselect everything."""
         if self.selected_clips or self.selected_junction:
             self.selected_clips = set()
             self.selected_junction = None

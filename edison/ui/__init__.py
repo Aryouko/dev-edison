@@ -1,1 +1,1 @@
-"""Qt interface (views): pages, panels and widgets."""
+"""Qt interface (views)."""

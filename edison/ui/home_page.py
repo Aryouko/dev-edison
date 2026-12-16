@@ -1,8 +1,4 @@
-"""Home page (CDC "Page d'accueil"): carousel of projects, the first card creates a project.
-
-The page is complete. The project cards appear as soon as ``recent.list_projects``
-is implemented (TODO(S6)); until then only the "+" card is shown.
-"""
+"""Home page: carousel of projects, the first card creates a new project."""
 
 import base64
 from datetime import datetime
@@ -19,7 +15,6 @@ from edison.ui.painting import draw_cover, draw_pixmap, rounded
 
 CARD_SIZE = QSize(290, 246)
 THUMB_HEIGHT = 168
-SHOWCASE_SIZE = QSize(176, 312)  # example video on the right of the welcome text
 
 
 class _Card(QAbstractButton):
@@ -145,36 +140,6 @@ class _ProjectCard(_Card):
             painter.drawPath(card)
 
 
-class _Showcase(QWidget):
-    """Picture of a video made with Edison, with a play badge, on the right of the welcome text.
-
-    To change it, replace ``edison/assets/home_showcase.jpg`` (portrait picture, about 9:16).
-    """
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setFixedSize(SHOWCASE_SIZE)
-        self.setToolTip("Exemple de vidéo réalisée avec Edison")
-        self._picture = QPixmap(str(ASSETS_DIR / "home_showcase.jpg"))
-
-    def paintEvent(self, _event):
-        painter = QPainter(self)
-        painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
-        rect = QRectF(self.rect()).adjusted(2, 2, -2, -2)
-        frame = rounded(rect, 18)
-        painter.save()
-        painter.setClipPath(frame)
-        draw_cover(painter, rect, self._picture)
-        painter.restore()
-        painter.setPen(QPen(QColor(theme.PRIMARY_LIGHT), 3))
-        painter.drawPath(frame)
-        badge = QRectF(rect.center().x() - 28, rect.center().y() - 28, 56, 56)  # play button, as in a player
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(theme.ACCENT))
-        painter.drawEllipse(badge)
-        draw_pixmap(painter, badge.adjusted(16, 16, -14, -16), icons.pixmap("play", theme.INK, 24))
-
-
 class _Carousel(QScrollArea):
     """Horizontal scroll area; the mouse wheel scrolls horizontally."""
 
@@ -227,7 +192,6 @@ class HomePage(QWidget):
         hero.addWidget(waving)
         hero.addLayout(texts)
         hero.addStretch()
-        hero.addWidget(_Showcase())
 
         section = QLabel("Mes projets")
         section.setObjectName("SectionTitle")
