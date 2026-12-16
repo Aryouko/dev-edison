@@ -1,5 +1,7 @@
 """Integration tests: import, render_frame, audio mix and export."""
 
+import os
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -67,6 +69,23 @@ def test_export_of_a_short_montage_is_readable(tmp_path, project, video_media, a
 def test_export_of_an_empty_timeline_fails(tmp_path, project, audio_store):
     with pytest.raises(ExportError):
         export_project(project, ExportSettings(str(tmp_path / "empty.mp4")), audio_store)
+
+
+@pytest.mark.parametrize("through_link", [False, True])
+def test_export_never_overwrites_a_source_file(tmp_path, project, audio_store, through_link):
+    source = tmp_path / "source.mp4"
+    shutil.copy(ASSETS / "sample.mp4", source)
+    content = source.read_bytes()
+    media = probe_media(str(source))
+    project.media.append(media)
+    editing.add_media(project, media, 0.0)
+    output = source
+    if through_link:  # the same file under another name
+        output = tmp_path / "link.mp4"
+        os.link(source, output)
+    with pytest.raises(ExportError):
+        export_project(project, ExportSettings(str(output), width=320, height=180), audio_store)
+    assert source.read_bytes() == content
 
 
 # ------------------------------------------------------------------- images
