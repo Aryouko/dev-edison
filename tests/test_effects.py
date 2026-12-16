@@ -1,5 +1,10 @@
 """Effect plugins, effect editing and rendering with effects."""
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -115,3 +120,31 @@ def test_audio_effect_is_heard_in_the_mix(project, audio_media, audio_store):
     assert mix_audio(project, 0, 100, audio_store, cache) is not None  # not computed yet: played dry
     wet = mix_audio(project, 0, SAMPLE_RATE // 2, audio_store, cache, compute=True)
     assert not np.allclose(dry, wet, atol=1e-3)
+
+
+def test_ffmpeg_effects_work_in_the_application_on_a_french_system(tmp_path):
+    """Regression: Qt applies the language of the system, and FFmpeg then refused "0.5" (it expected "0,5")."""
+    script = """
+import locale, sys
+import numpy as np
+from edison.app import create_application
+from edison.effects import get_effect
+
+try:
+    locale.setlocale(locale.LC_NUMERIC, "fr_FR.UTF-8")
+    locale.setlocale(locale.LC_NUMERIC, "C")
+except locale.Error:
+    sys.exit(77)  # language not installed
+app = create_application(["edison"])
+picture = np.full((90, 160, 3), 100, dtype=np.uint8)
+for name, values in (("blur", {"strength": 33}), ("saturation", {"amount": 33}), ("black_and_white", {"strength": 33}),
+                     ("color_correction", {"brightness": 33})):
+    effect = get_effect(name)
+    effect.apply(picture, 0, effect.values(values), 1)
+"""
+    environment = {**os.environ, "LC_ALL": "fr_FR.UTF-8", "QT_QPA_PLATFORM": "offscreen"}
+    result = subprocess.run([sys.executable, "-c", script], env=environment, capture_output=True, text=True,
+                            cwd=Path(__file__).parent.parent)
+    if result.returncode == 77:
+        pytest.skip("French locale not installed")
+    assert result.returncode == 0, result.stderr
