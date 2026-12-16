@@ -22,7 +22,9 @@ Depuis le dossier du dépôt :
 python -m edison
 ```
 
-Les projets sont enregistrés par défaut dans `Documents/Edison` (fichiers `.edison`).
+Les projets sont enregistrés par défaut dans `Documents/Edison` (fichiers `.edison`). Les modifications non
+enregistrées sont copiées chaque minute dans `Documents/Edison/.secours` ; après un plantage, Edison propose de les
+récupérer à l'ouverture du projet.
 
 ## Tests
 
@@ -50,6 +52,9 @@ Les médias de test (`tests/assets/`) sont courts et légers.
 | Sélection multiple | Ctrl + clic |
 | Couper au curseur | Bouton « Couper » (Ctrl+K) |
 | Fusionner | Cliquer sur la jonction entre deux clips collés, puis « Fusionner » (Ctrl+M) |
+| Ajouter une transition | Double-clic sur la jonction entre deux clips collés, ou bouton « Transition » (Ctrl+J) : fondu enchaîné ou fondu au noir, pour l'image et le son. Clic droit sur la jonction pour la retirer |
+| Ralentir / accélérer | Clic droit sur une vidéo ou un son > « Vitesse… » (0,25x à 4x, la voix garde sa hauteur) |
+| Masquer une piste / couper son son | Œil ou haut-parleur à droite du nom de la piste (aperçu et export) |
 | Supprimer | Bouton « Supprimer » (Suppr) |
 | Annuler / rétablir | Ctrl+Z / Ctrl+Y |
 | Lecture / pause | Espace |
@@ -69,7 +74,7 @@ edison/
 ├── model/          Modèle de données sans Qt (Project → Track → Clip → EffectInstance) et opérations d'édition
 ├── effects/        Effets en plugins : base.py (Effect, Param, registre, liens FFmpeg / pedalboard), video.py, audio.py
 ├── media/          Lecture des fichiers : analyse, décodage vidéo (PyAV), miniatures et images clés de la trame (storyboard.py), décodage audio (FFmpeg), enregistrement du micro (recorder.py) et écriture des vidéos filmées (video_writer.py)
-├── render/         render_frame / mix_audio (utilisés par l'aperçu ET l'export), textes (text.py, Pillow), cache des effets audio, export
+├── render/         render_frame / mix_audio (utilisés par l'aperçu ET l'export), textes (text.py, Pillow), cache des sons transformés (effets, vitesse), transitions, export
 ├── controller/     Contrôleur du projet (sélection, undo/redo via QUndoStack), lecteur temps réel, webcam et écran (capture.py)
 ├── ui/             Vues Qt : accueil, onglets Import/Export, zone de rendu (layer_editor.py : déplacer les images), trame
 └── assets/         Logo, mascotte et polices des textes (licence libre OFL, jointe)
@@ -90,6 +95,7 @@ edison/
 | Flou, noir et blanc, saturation, correction de couleur, couleurs négatives | Filtres FFmpeg inclus dans PyAV (`gblur`, `hue`, `lutrgb`, `negate`) |
 | Paillettes, étoile filante, boing boing, trou noir | Calcul OpenCV (aucune bibliothèque ne les propose) |
 | Réverbération, écho, hauteur | [pedalboard](https://spotify.github.io/pedalboard/) de Spotify |
+| Vitesse du son sans changer sa hauteur | `pedalboard.time_stretch` |
 | Fondu entrant / sortant | Enveloppe de volume du mixeur (stockée sur le clip) |
 
 ### Ajouter un effet
