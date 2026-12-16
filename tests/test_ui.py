@@ -188,3 +188,46 @@ def test_text_is_added_then_modified_with_the_dialog(qtbot, window, monkeypatch)
     controller.undo_stack.undo()
     assert not controller.project.tracks_of("text")
     assert window.player.duration == 0
+
+
+def test_picture_is_rotated_with_the_mouse(qtbot, window):
+    from PySide6.QtCore import QPointF, Qt
+
+    controller = window.controller
+    controller.create_project("Rotation")
+    window._show_page(window.editor)
+    window.resize(1400, 900)
+    controller.import_files([str(ASSETS / "image.png")])
+    qtbot.waitUntil(lambda: bool(controller.project.media) and controller.pending_imports == 0, timeout=10000)
+    media = controller.project.media[0]
+    controller.add_media_clip(media.id, 0.0)
+    clip_id = controller.project.tracks_of("video")[0].clips[0].id
+    window.player.seek(1.0)
+    view = window.editor.preview.view
+    qtbot.waitUntil(lambda: not view._image.isNull(), timeout=5000)
+
+    def clip():
+        return controller.project.find_clip(clip_id)[1]
+
+    def turn(angle):
+        """Drag the rotation handle by this angle around the centre."""
+        frame = view._frame_of(clip(), media)
+        start = view._turned(view._rotation_handle(frame, clip().rotation), frame, clip().rotation)
+        end = view._turned(start, frame, angle)
+        qtbot.mousePress(view, Qt.MouseButton.LeftButton, pos=start.toPoint())
+        qtbot.mouseMove(view, end.toPoint())
+        qtbot.mouseRelease(view, Qt.MouseButton.LeftButton, pos=end.toPoint())
+
+    turn(92)  # full size picture: the handle is inside; close to 90 degrees: snaps
+    assert clip().rotation == 90
+    controller.undo_stack.undo()
+    assert clip().rotation == 0
+    controller.set_transform(clip_id, 0.5, 0.5, 0.4)
+    turn(30)
+    assert clip().rotation == pytest.approx(30, abs=2)
+    frame = view._frame_of(clip(), media)
+    corner = view._turned(frame.topRight(), frame, clip().rotation)
+    assert view._handle_at(clip(), frame, corner) == "scale"
+    assert view._handle_at(clip(), frame, frame.topRight() - QPointF(2, -2)) != "scale"  # its place before the rotation
+    qtbot.mouseDClick(view, Qt.MouseButton.LeftButton, pos=frame.center().toPoint())
+    assert (clip().rotation, clip().scale) == (0, 1)

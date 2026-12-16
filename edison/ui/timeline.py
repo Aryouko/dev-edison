@@ -975,6 +975,7 @@ class TimelinePanel(QWidget):
             clips = self._clips_of(PICTURES, selection) or [clip]
             menu.addAction(icons.icon("sparkles", size=16), "Effet…", lambda: self._add_effect_to_clips(clips, VIDEO))
             self._add_applied_effects_menu(menu, clip)
+            self._add_rotation_menu(menu, clips)
             menu.addAction(icons.icon("copy", size=16), "Dupliquer", lambda: self._controller.duplicate_clips(selection))
         else:
             clips = self._clips_of((AUDIO,), selection) or [clip]
@@ -1000,6 +1001,16 @@ class TimelinePanel(QWidget):
                             lambda e=effect: self._controller.remove_effect(clip.id, e.id))
         if not effects:
             submenu.addAction("Aucun effet appliqué").setEnabled(False)
+
+    def _add_rotation_menu(self, menu: QMenu, clips: list[Clip]) -> None:
+        """"Rotation" sub-menu: quarter turns (any angle is possible in the render area)."""
+        submenu = menu.addMenu(icons.icon("rotate", size=16), "Rotation")
+        clip_ids = {clip.id for clip in clips}
+        for label, angle in (("90° à droite", 90), ("90° à gauche", -90), ("180°", 180)):
+            submenu.addAction(label, lambda a=angle: self._controller.rotate_clips(clip_ids, a))
+        submenu.addSeparator()
+        reset = submenu.addAction("Remettre droit", lambda: self._controller.reset_rotation(clip_ids))
+        reset.setEnabled(any(clip.rotation for clip in clips))
 
     def _edit_volume(self, clip: Clip, selection: set) -> None:
         volume = VolumeDialog.ask(self, clip.volume)

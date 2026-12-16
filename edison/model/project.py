@@ -159,6 +159,8 @@ class Clip:
     scale : float
         Size of the picture: 1.0 = fitted in the output (as large as possible), or the size
         of the text for a text clip.
+    rotation : float
+        Angle of the picture around its centre, in degrees clockwise (-180 to 180).
     text : TextContent or None
         Text of a clip of a text track (such a clip has no media).
     """
@@ -176,6 +178,7 @@ class Clip:
     position_x: float = 0.5
     position_y: float = 0.5
     scale: float = 1.0
+    rotation: float = 0.0
     text: TextContent | None = None
 
     @property

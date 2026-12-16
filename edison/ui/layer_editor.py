@@ -1,8 +1,9 @@
 """Moving and resizing pictures directly in the render area.
 
-The selected clip of a video or text track (image, video or text) gets a frame with four handles:
+The selected clip of a video or text track (image, video or text) gets a frame with handles:
 * drag inside the frame: move the picture (it snaps to the centre and to the edges);
 * drag a corner: resize it (the centre stays in place, the proportions are kept);
+* drag the round handle: rotate it (it snaps to the multiples of 45 degrees);
 * mouse wheel on the picture: resize it step by step;
 * double-click: put it back in its original place;
 * click on another picture: select it.
@@ -20,7 +21,7 @@ from dataclasses import dataclass
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
 
-from edison.model.editing import MAX_SCALE, MIN_SCALE
+from edison.model.editing import MAX_SCALE, MIN_SCALE, normalized_angle
 from edison.model.project import Clip, Media, Project
 from edison.render.renderer import layer_geometry, visible_layers
 from edison.ui import theme
@@ -28,18 +29,20 @@ from edison.ui.preview import VideoView
 
 HANDLE_SIZE = 10  # pixels
 SNAP_DISTANCE = 8  # pixels of the screen
+ROTATION_DISTANCE = 26  # pixels between the frame and the rotation handle
+SNAP_ANGLE = 4  # degrees
 WHEEL_STEP = 1.1  # scale factor of one wheel notch
-HINT = "Glisser pour déplacer  •  coins ou molette pour redimensionner  •  double-clic pour réinitialiser"
+HINT = "Glisser pour déplacer  •  coins ou molette pour redimensionner  •  poignée ronde pour pivoter  •  double-clic pour réinitialiser"
 
 
 @dataclass
 class _Drag:
     """A picture being moved or resized."""
 
-    mode: str  # "move" or "scale"
+    mode: str  # "move", "scale" or "rotate"
     clip_id: str
     press: QPointF
-    start: tuple[float, float, float]  # position_x, position_y, scale when the button was pressed
+    start: tuple[float, float, float, float]  # position_x, position_y, scale, rotation when the button was pressed
     preview: Project  # copy of the project shown while dragging
     clip: Clip  # the clip in that copy
 
@@ -72,11 +75,35 @@ class LayerEditorView(VideoView):
                      if clip.id in selected), None)
 
     def _frame_of(self, clip: Clip, media: Media | None) -> QRectF:
-        """Rectangle of a picture in the widget (same computation as the rendering)."""
+        """Rectangle of a picture in the widget, before its rotation (same computation as the rendering)."""
         project, area = self._project(), self.image_rect()
         left, top, width, height = layer_geometry(media, clip, project.width, project.height)
         sx, sy = area.width() / project.width, area.height() / project.height
         return QRectF(area.left() + left * sx, area.top() + top * sy, width * sx, height * sy)
+
+    @staticmethod
+    def _turned(point: QPointF, frame: QRectF, angle: float) -> QPointF:
+        """Turn a point around the centre of ``frame``, ``angle`` degrees clockwise."""
+        cos, sin = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+        offset = point - frame.center()
+        return frame.center() + QPointF(offset.x() * cos - offset.y() * sin, offset.x() * sin + offset.y() * cos)
+
+    def _rotation_handle(self, frame: QRectF, angle: float) -> QPointF:
+        """Place of the rotation handle (before the rotation): above the picture, or inside if it would be hidden."""
+        top = QPointF(frame.center().x(), frame.top())
+        outside = top - QPointF(0, ROTATION_DISTANCE)
+        visible = QRectF(self.rect()).adjusted(HANDLE_SIZE, HANDLE_SIZE, -HANDLE_SIZE, -HANDLE_SIZE)
+        return outside if visible.contains(self._turned(outside, frame, angle)) else top + QPointF(0, ROTATION_DISTANCE)
+
+    def _handle_at(self, clip: Clip, frame: QRectF, position: QPointF) -> str | None:
+        """What a click would do: "rotate", "scale", "move" or None (outside of the picture)."""
+        position = self._turned(position, frame, -clip.rotation)  # as if the picture was upright
+        handle = self._rotation_handle(frame, clip.rotation)
+        if math.dist((handle.x(), handle.y()), (position.x(), position.y())) <= HANDLE_SIZE:
+            return "rotate"
+        if self._corner_at(frame, position) is not None:
+            return "scale"
+        return "move" if frame.contains(position) else None
 
     @staticmethod
     def _corners(frame: QRectF) -> list[QPointF]:
@@ -91,7 +118,8 @@ class LayerEditorView(VideoView):
         """Picture in front under the mouse."""
         project = self._controller.project
         for clip, media in visible_layers(project, self._player.position):
-            if self._frame_of(clip, media).contains(position):
+            frame = self._frame_of(clip, media)
+            if frame.contains(self._turned(position, frame, -clip.rotation)):
                 return clip
         return None
 
@@ -106,11 +134,7 @@ class LayerEditorView(VideoView):
         target = self._target()
         mode = None
         if target is not None:
-            frame = self._frame_of(*target)
-            if self._corner_at(frame, position) is not None:
-                mode = "scale"
-            elif frame.contains(position):
-                mode = "move"
+            mode = self._handle_at(target[0], self._frame_of(*target), position)
         if mode is None:  # click on another picture: select it, then it can be dragged at once
             clicked = self._layer_at(position)
             if clicked is None:
@@ -122,7 +146,7 @@ class LayerEditorView(VideoView):
         clip = target[0]
         self._player.pause()
         preview = copy.deepcopy(self._controller.project)
-        self._drag = _Drag(mode, clip.id, position, (clip.position_x, clip.position_y, clip.scale),
+        self._drag = _Drag(mode, clip.id, position, (clip.position_x, clip.position_y, clip.scale, clip.rotation),
                            preview, preview.find_clip(clip.id)[1])
         self._player.set_preview(preview)
 
@@ -133,6 +157,8 @@ class LayerEditorView(VideoView):
             return
         if self._drag.mode == "move":
             self._move_to(position)
+        elif self._drag.mode == "rotate":
+            self._rotate_to(position)
         else:
             self._scale_to(position)
         self._player.refresh()
@@ -144,7 +170,7 @@ class LayerEditorView(VideoView):
             return
         self._guides = []
         self._player.set_preview(None)
-        values = (drag.clip.position_x, drag.clip.position_y, drag.clip.scale)
+        values = (drag.clip.position_x, drag.clip.position_y, drag.clip.scale, drag.clip.rotation)
         if values != drag.start:
             self._controller.set_transform(drag.clip_id, *values)
         self._update_cursor(event.position())
@@ -152,12 +178,12 @@ class LayerEditorView(VideoView):
 
     def mouseDoubleClickEvent(self, event) -> None:
         target = self._target() if self._editable() else None
-        if target is not None and self._frame_of(*target).contains(event.position()):
-            self._controller.set_transform(target[0].id, 0.5, 0.5, 1.0)
+        if target is not None and self._handle_at(target[0], self._frame_of(*target), event.position()):
+            self._controller.set_transform(target[0].id, 0.5, 0.5, 1.0, 0.0)
 
     def wheelEvent(self, event) -> None:
         target = self._target() if self._editable() and self._drag is None else None
-        if target is None or not self._frame_of(*target).contains(event.position()):
+        if target is None or not self._handle_at(target[0], self._frame_of(*target), event.position()):
             event.ignore()
             return
         clip = target[0]
@@ -172,11 +198,16 @@ class LayerEditorView(VideoView):
     def _update_cursor(self, position: QPointF) -> None:
         target = self._target() if self._editable() else None
         frame = self._frame_of(*target) if target else None
-        corner = self._corner_at(frame, position) if frame else None
-        if corner is not None:
-            diagonal = (corner == frame.topLeft()) or (corner == frame.bottomRight())
+        mode = self._handle_at(target[0], frame, position) if target else None
+        if mode == "scale":
+            offset = position - frame.center()  # direction on the screen: also right for a rotated picture
+            diagonal = offset.x() * offset.y() > 0
             self.setCursor(Qt.CursorShape.SizeFDiagCursor if diagonal else Qt.CursorShape.SizeBDiagCursor)
-        elif frame is not None and frame.contains(position):
+        elif mode == "rotate":
+            self.setCursor(Qt.CursorShape.CrossCursor)
+            self.setToolTip("Glisser pour pivoter")
+            return
+        elif mode == "move":
             self.setCursor(Qt.CursorShape.SizeAllCursor)
             self.setToolTip(HINT)
             return
@@ -186,16 +217,18 @@ class LayerEditorView(VideoView):
             self.unsetCursor()
         self.setToolTip("")
 
-    # ============================================================ move, scale
+    # ==================================================== move, scale, rotate
     def _move_to(self, position: QPointF) -> None:
         drag, area, project = self._drag, self.image_rect(), self._drag.preview
-        start_x, start_y, _ = drag.start
+        start_x, start_y, _, rotation = drag.start
         x = start_x + (position.x() - drag.press.x()) / area.width()
         y = start_y + (position.y() - drag.press.y()) / area.height()
         # Half size of the picture (fraction of the output), for the snapping of its edges
         _, _, width, height = layer_geometry(project.get_media(drag.clip.media_id), drag.clip,
                                              project.width, project.height)
-        half_width, half_height = width / project.width / 2, height / project.height / 2
+        cos, sin = abs(math.cos(math.radians(rotation))), abs(math.sin(math.radians(rotation)))
+        half_width = (width * cos + height * sin) / project.width / 2
+        half_height = (width * sin + height * cos) / project.height / 2
         self._guides = []
         x = self._snap(x, half_width, SNAP_DISTANCE / area.width(), "x")
         y = self._snap(y, half_height, SNAP_DISTANCE / area.height(), "y")
@@ -211,12 +244,22 @@ class LayerEditorView(VideoView):
 
     def _scale_to(self, position: QPointF) -> None:
         drag = self._drag
-        _, _, start_scale = drag.start
+        _, _, start_scale, _ = drag.start
         centre = self._frame_of(drag.clip, drag.preview.get_media(drag.clip.media_id)).center()
         pressed = math.dist((drag.press.x(), drag.press.y()), (centre.x(), centre.y()))
         current = math.dist((position.x(), position.y()), (centre.x(), centre.y()))
         if pressed > 1:
             drag.clip.scale = min(max(start_scale * current / pressed, MIN_SCALE), MAX_SCALE)
+
+    def _rotate_to(self, position: QPointF) -> None:
+        drag = self._drag
+        centre = self._frame_of(drag.clip, drag.preview.get_media(drag.clip.media_id)).center()
+        pressed, current = drag.press - centre, position - centre
+        turned = math.degrees(math.atan2(current.y(), current.x()) - math.atan2(pressed.y(), pressed.x()))
+        angle = drag.start[3] + turned
+        nearest = round(angle / 45) * 45
+        angle = nearest if abs(angle - nearest) <= SNAP_ANGLE else round(angle)
+        drag.clip.rotation = float(normalized_angle(angle))
 
     # ================================================================ painting
     def paintEvent(self, event) -> None:
@@ -235,11 +278,22 @@ class LayerEditorView(VideoView):
             else:
                 y = area.top() + value * area.height()
                 painter.drawLine(QPointF(area.left(), y), QPointF(area.right(), y))
-        frame = self._frame_of(*target)
+        clip, frame = target[0], self._frame_of(*target)
+        if self._drag is not None and self._drag.mode == "rotate":
+            painter.setPen(QColor(theme.TEXT))
+            label = QRectF(area.center().x() - 32, area.top() + 10, 64, 24)
+            painter.fillRect(label, QColor(0, 0, 0, 170))
+            painter.drawText(label, Qt.AlignmentFlag.AlignCenter, f"{clip.rotation:.0f}°")
+        handle = self._rotation_handle(frame, clip.rotation)
+        painter.translate(frame.center())
+        painter.rotate(clip.rotation)
+        painter.translate(-frame.center())
         painter.setPen(QPen(QColor(theme.ACCENT), 2))
+        painter.drawLine(QPointF(handle.x(), frame.top()), handle)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRect(frame)
         painter.setBrush(QColor(theme.CREAM))
         for corner in self._corners(frame):
             painter.drawRect(QRectF(corner.x() - HANDLE_SIZE / 2, corner.y() - HANDLE_SIZE / 2,
                                     HANDLE_SIZE, HANDLE_SIZE))
+        painter.drawEllipse(handle, HANDLE_SIZE * 0.6, HANDLE_SIZE * 0.6)

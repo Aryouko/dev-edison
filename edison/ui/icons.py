@@ -25,6 +25,7 @@ _PATHS = {
     "mute": '<path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M17 9l5 6M22 9l-5 6"/>',
     "fullscreen": '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
     "close": '<path d="M6 6l12 12M18 6L6 18"/>',
+    "rotate": '<path d="M20 12a8 8 0 1 1-2.5-5.8"/><path d="M20 3v5h-5"/>',
     "text": '<path d="M5 7V4h14v3M12 4v16M9 20h6"/>',
     "plus": '<path d="M12 5v14M5 12h14"/>',
     "video": '<rect x="3" y="5" width="18" height="14" rx="2"/>'

@@ -184,3 +184,77 @@ def test_transparent_image_is_superimposed_on_the_video(tmp_path, project, video
     assert tuple(alone[90, 280]) != (255, 0, 0) and alone[90, 280].max() > 0  # the video is seen through
     assert tuple(moved[90, 200]) == (255, 0, 0)  # the image moved and shrank
     assert tuple(moved[90, 40]) != (255, 0, 0)
+
+
+# ----------------------------------------------------------------- rotation
+@pytest.fixture
+def quadrants(tmp_path):
+    """Project showing a square image: red top left, green top right, blue bottom left, white bottom right."""
+    from PIL import Image
+
+    from edison.model.project import Project
+
+    pixels = np.zeros((100, 100, 3), dtype=np.uint8)
+    pixels[:50, :50], pixels[:50, 50:], pixels[50:, :50], pixels[50:, 50:] = RED, GREEN, BLUE, WHITE
+    path = tmp_path / "quadrants.png"
+    Image.fromarray(pixels).save(path)
+    project = Project.create("Rotation")
+    project.width, project.height = 320, 180
+    project.media.append(probe_media(str(path)))
+    (clip,) = editing.add_media(project, project.media[0], 0.0)
+    editing.set_transform(project, clip.id, 0.5, 0.5, 0.5)  # 90 x 90 pixels in the middle of 320 x 180
+    return project, clip
+
+
+RED, GREEN, BLUE, WHITE, BLACK = (255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 255), (0, 0, 0)
+
+
+@pytest.mark.parametrize("angle, expected", [
+    (0, (RED, GREEN, BLUE, WHITE)), (90, (BLUE, RED, WHITE, GREEN)), (180, (WHITE, BLUE, GREEN, RED)),
+    (-90, (GREEN, WHITE, RED, BLUE))])
+def test_quarter_turns_are_clockwise_and_exact(quadrants, angle, expected):
+    project, clip = quadrants
+    editing.rotate_clips(project, {clip.id}, angle)
+    sources = MediaSources()
+    frame = render_frame(project, 1.0, 320, 180, sources)
+    sources.close()
+    assert tuple(tuple(int(v) for v in frame[y, x]) for y, x in ((60, 130), (60, 190), (120, 130), (120, 190))) == expected
+
+
+def test_any_angle_turns_around_the_centre_like_the_frame_of_the_render_area(quadrants):
+    project, clip = quadrants
+    editing.set_transform(project, clip.id, 0.5, 0.5, 0.5, 45)
+    sources = MediaSources()
+    frame = render_frame(project, 1.0, 320, 180, sources)
+    large = render_frame(project, 1.0, 640, 360, sources)
+    sources.close()
+    colors = [tuple(int(v) for v in frame[y, x]) for y, x in ((50, 160), (90, 200), (90, 120), (130, 160))]
+    assert colors == [RED, GREEN, BLUE, WHITE]  # the top left corner is now at the top
+    assert tuple(frame[50, 120]) == BLACK  # outside of the turned square
+    assert frame[:26].max() == 0 and frame[28:32].max() > 0  # the corner is at 90 - 45 * sqrt(2) = 26.4
+    reduced = large.reshape(180, 2, 320, 2, 3).mean(axis=(1, 3))
+    assert np.abs(frame - reduced).mean() < 1  # same result in the preview and the export
+
+
+def test_rotation_outside_of_the_picture_is_not_drawn(quadrants):
+    project, clip = quadrants
+    editing.set_transform(project, clip.id, 3.0, 3.0, 0.5, 30)
+    sources = MediaSources()
+    assert render_frame(project, 1.0, 320, 180, sources).max() == 0
+    sources.close()
+
+
+def test_rotation_is_normalised_saved_and_prevents_a_merge(tmp_path, quadrants):
+    from edison.model.project import load_project, save_project
+
+    project, clip = quadrants
+    editing.rotate_clips(project, {clip.id}, 270)
+    assert clip.rotation == -90
+    path = tmp_path / "rotation.edison"
+    save_project(project, path)
+    assert load_project(path).to_dict() == project.to_dict()
+    editing.cut_clips(project, {clip.id}, 2.0)
+    left, right = project.tracks_of("video")[0].clips
+    assert editing.can_merge(left, right)
+    editing.reset_rotation(project, {right.id})
+    assert right.rotation == 0 and not editing.can_merge(left, right)

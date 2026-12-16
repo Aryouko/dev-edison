@@ -41,6 +41,7 @@ Les médias de test (`tests/assets/`) sont courts et légers.
 | Superposer une image | La déposer sur une vidéo dans la trame : elle va sur une piste au-dessus. Les zones transparentes (PNG, WebP) laissent voir ce qui est dessous |
 | Ajouter un texte | Bouton « Texte » (Ctrl+T) : il est placé au curseur, sur une piste de texte au premier plan. Double-clic sur le clip dans la trame pour le modifier |
 | Déplacer / redimensionner une image ou un texte | Dans la zone de rendu : cliquer dessus puis glisser (l'élément s'aimante au centre et aux bords) ; tirer un coin ou utiliser la molette pour la taille ; double-clic pour remettre en place |
+| Pivoter une image, une vidéo ou un texte | Tirer la poignée ronde dans la zone de rendu (elle s'aimante tous les 45°), ou clic droit sur le clip > « Rotation » pour un quart de tour |
 | Déplacer un clip | Glisser-déposer (même piste ou autre piste du même type) |
 | Rogner un clip | Tirer sur son bord gauche ou droit |
 | Sélection multiple | Ctrl + clic |
