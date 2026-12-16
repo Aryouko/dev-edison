@@ -8,8 +8,8 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
                                QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
-from edison.render.exporter import (FORMATS, QUALITIES, ExportCancelled, ExportError, ExportSettings, estimate_size,
-                                    export_project)
+from edison.render.exporter import (FORMATS, QUALITIES, SOURCE_OVERWRITE_MESSAGE, ExportCancelled, ExportError,
+                                    ExportSettings, estimate_size, export_project, overwrites_source)
 from edison.ui import icons
 from edison.ui.widgets import ComboBox
 from edison.utils import format_size, format_time
@@ -227,6 +227,9 @@ class ExportPanel(QWidget):
             return
         settings.path = str(Path(settings.path).with_suffix(FORMATS[settings.format].extension))
         self._path.setText(settings.path)
+        if overwrites_source(project, settings.path):
+            QMessageBox.warning(self, "Export impossible", SOURCE_OVERWRITE_MESSAGE)
+            return
         if Path(settings.path).exists():
             answer = QMessageBox.question(self, "Fichier existant",
                                           f"« {Path(settings.path).name} » existe déjà. Voulez-vous le remplacer ?")

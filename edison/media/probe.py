@@ -7,7 +7,7 @@ import numpy as np
 
 from edison.config import AUDIO_EXTENSIONS, DEFAULT_IMAGE_DURATION, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
 from edison.media.image import image_size, load_image
-from edison.media.video_decoder import VideoDecoder
+from edison.media.video_decoder import VideoDecoder, quarter_turns
 from edison.model.project import AUDIO, IMAGE, VIDEO, Media, new_id
 from edison.utils import fit_size
 
@@ -72,7 +72,18 @@ def probe_media(path: str) -> Media:
             media.width = video.codec_context.width
             media.height = video.codec_context.height
             media.fps = float(video.average_rate or video.guessed_rate or 30)
+            if _is_sideways(container, video):
+                media.width, media.height = media.height, media.width
     return media
+
+
+def _is_sideways(container, stream) -> bool:
+    """True if the pictures must be turned by 90° to be displayed (portrait video of a phone)."""
+    try:
+        frame = next(container.decode(stream), None)  # the rotation is only known on a decoded frame
+    except av.error.FFmpegError:
+        return False
+    return frame is not None and quarter_turns(frame) % 2 == 1
 
 
 def _probe_image(path: str) -> Media:

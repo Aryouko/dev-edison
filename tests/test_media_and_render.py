@@ -1,12 +1,17 @@
 """Integration tests: import, render_frame, audio mix and export."""
 
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from edison.config import SAMPLE_RATE
+from edison.media.ffmpeg import ffmpeg_exe
 from edison.media.probe import UnsupportedMediaError, probe_media
+from edison.media.video_decoder import VideoDecoder
 from edison.model import editing
 from edison.render.exporter import ExportError, ExportSettings, export_project
 from edison.render.renderer import MediaSources, mix_audio, render_frame
@@ -67,6 +72,43 @@ def test_export_of_a_short_montage_is_readable(tmp_path, project, video_media, a
 def test_export_of_an_empty_timeline_fails(tmp_path, project, audio_store):
     with pytest.raises(ExportError):
         export_project(project, ExportSettings(str(tmp_path / "empty.mp4")), audio_store)
+
+
+@pytest.mark.parametrize("through_link", [False, True])
+def test_export_never_overwrites_a_source_file(tmp_path, project, audio_store, through_link):
+    source = tmp_path / "source.mp4"
+    shutil.copy(ASSETS / "sample.mp4", source)
+    content = source.read_bytes()
+    media = probe_media(str(source))
+    project.media.append(media)
+    editing.add_media(project, media, 0.0)
+    output = source
+    if through_link:  # the same file under another name
+        output = tmp_path / "link.mp4"
+        os.link(source, output)
+    with pytest.raises(ExportError):
+        export_project(project, ExportSettings(str(output), width=320, height=180), audio_store)
+    assert source.read_bytes() == content
+
+
+@pytest.mark.parametrize("angle", [90, 180, 270])
+def test_rotated_video_is_displayed_upright(tmp_path, angle):
+    """Phones record portrait videos as landscape pictures with a rotation tag."""
+    path = tmp_path / "phone.mp4"
+    subprocess.run([ffmpeg_exe(), "-v", "error", "-display_rotation", str(angle), "-i", str(ASSETS / "sample.mp4"),
+                    "-c", "copy", str(path)], check=True)
+    media = probe_media(str(path))
+    assert (media.width, media.height) == ((320, 180) if angle == 180 else (180, 320))
+    # Reference: the ffmpeg executable applies the rotation by itself
+    raw = subprocess.run([ffmpeg_exe(), "-v", "error", "-i", str(path), "-frames:v", "1", "-f", "rawvideo",
+                          "-pix_fmt", "rgb24", "-"], check=True, capture_output=True).stdout
+    expected = np.frombuffer(raw, np.uint8).reshape(media.height, media.width, 3).astype(int)
+    decoder = VideoDecoder(str(path))
+    try:
+        picture = decoder.frame_at(0.0, media.width, media.height)
+    finally:
+        decoder.close()
+    assert np.abs(picture.astype(int) - expected).mean() < 5
 
 
 # ------------------------------------------------------------------- images

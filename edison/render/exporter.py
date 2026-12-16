@@ -27,6 +27,10 @@ class ExportError(Exception):
     """Raised when the export fails. The message is shown to the user."""
 
 
+SOURCE_OVERWRITE_MESSAGE = ("Ce fichier est un média utilisé par le projet : l'export l'écraserait. "
+                            "Choisissez un autre nom ou un autre dossier.")
+
+
 class ExportCancelled(Exception):
     """Raised when the user cancels the export."""
 
@@ -75,6 +79,13 @@ class ExportSettings:
     height: int = 1080
     fps: int = 30
     quality: str = "medium"
+
+
+def overwrites_source(project: Project, path: str) -> bool:
+    """True if ``path`` is a media of the project: exporting there would destroy it."""
+    if not os.path.exists(path):
+        return False
+    return any(os.path.exists(media.path) and os.path.samefile(media.path, path) for media in project.media)
 
 
 def video_bitrate(settings: ExportSettings) -> int:
@@ -134,13 +145,15 @@ def export_project(project: Project, settings: ExportSettings, store: AudioStore
     Raises
     ------
     ExportError
-        If the timeline is empty or the file cannot be written.
+        If the timeline is empty, the file cannot be written or it is a media of the project.
     ExportCancelled
         If ``is_cancelled`` returned True.
     """
     duration = project.duration
     if duration <= 0:
         raise ExportError("La trame est vide : ajoutez au moins un clip avant d'exporter.")
+    if overwrites_source(project, settings.path):  # before anything that could write or delete the file
+        raise ExportError(SOURCE_OVERWRITE_MESSAGE)
     output = Path(settings.path)
     if not output.parent.is_dir():
         raise ExportError("Le dossier de destination n'existe pas.")

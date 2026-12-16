@@ -5,7 +5,7 @@ R5.A.05 et R5.A.06 du BUT Informatique (IUT de Vannes).
 
 ## Installation
 
-Python 3.11 ou plus récent est nécessaire.
+Python 3.12 ou plus récent est nécessaire.
 
 ```bash
 pip install -r requirements.txt
