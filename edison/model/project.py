@@ -22,6 +22,11 @@ TEXT = "text"  # kind of the tracks holding texts
 EFFECT = "effect"  # kind of the tracks holding effect blocks (applied to the whole picture)
 
 
+CROSSFADE = "crossfade"  # transitions: the clip before fades into this one...
+BLACK = "black"  # ... or goes to black first
+JOIN_TOLERANCE = 1e-3  # seconds; closer clips are touching
+
+
 class ProjectFileError(Exception):
     """Raised when a project file cannot be read."""
 
@@ -194,6 +199,12 @@ class Clip:
         Angle of the picture around its centre, in degrees clockwise (-180 to 180).
     text : TextContent or None
         Text of a clip of a text track (such a clip has no media).
+    transition : str
+        Transition from the clip which touches the beginning of this one (``CROSSFADE``, ``BLACK``
+        or empty). It takes place at the beginning of this clip: no clip is moved, the one before
+        simply goes on during the transition.
+    transition_duration : float
+        Length of the transition, in seconds.
     """
 
     id: str
@@ -212,6 +223,8 @@ class Clip:
     rotation: float = 0.0
     text: TextContent | None = None
     speed: float = 1.0
+    transition: str = ""
+    transition_duration: float = 0.0
 
     @property
     def is_effect_block(self) -> bool:
@@ -277,6 +290,21 @@ class Track:
     def sort(self) -> None:
         """Sort clips by start time."""
         self.clips.sort(key=lambda clip: clip.start)
+
+    def transition_into(self, clip: Clip) -> Clip | None:
+        """Return the clip which fades into ``clip``, or None without transition."""
+        if not clip.transition or clip.transition_duration <= 0:
+            return None
+        return self.touching_before(clip)
+
+    def touching_before(self, clip: Clip) -> Clip | None:
+        """Return the clip which ends where ``clip`` begins, if any."""
+        return next((c for c in self.clips if c is not clip and abs(c.end - clip.start) < JOIN_TOLERANCE), None)
+
+    def transition_after(self, clip: Clip) -> Clip | None:
+        """Return the clip into which ``clip`` fades, if any: ``clip`` goes on during this transition."""
+        return next((c for c in self.clips if c is not clip and c.transition and c.transition_duration > 0
+                     and abs(clip.end - c.start) < JOIN_TOLERANCE), None)
 
     def clip_at(self, time: float) -> Clip | None:
         """Return the clip playing at ``time``, if any."""

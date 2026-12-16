@@ -461,6 +461,7 @@ class ProjectController(QObject):
         before = self.project.timeline_state()
         try:
             result = operation(self.project, *args)
+            editing.tidy_transitions(self.project)
         except EditError as error:
             self.message.emit(str(error))
             return None
@@ -543,6 +544,15 @@ class ProjectController(QObject):
         self._edit("Fusionner", editing.merge_clips, track_id, left_id, right_id)
         if self.project.find_clip(right_id) is None:
             self.select_clips([left_id])
+
+    def junction_clip(self):
+        """Return the clip on the right of the selected junction, or None."""
+        found = self.project.find_clip(self.selected_junction[2]) if self.project and self.selected_junction else None
+        return found[1] if found else None
+
+    def set_transition(self, clip_id: str, kind: str, duration: float = 0.0) -> None:
+        """Choose the transition at the beginning of a clip (``kind`` empty: none)."""
+        self._edit("Transition" if kind else "Retirer la transition", editing.set_transition, clip_id, kind, duration)
 
     def unlink_clip(self, clip_id: str) -> None:
         """Separate the audio and the video of a clip."""

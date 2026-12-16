@@ -50,11 +50,11 @@ class AudioEffectCache:
         self._lock = threading.Lock()
 
     @staticmethod
-    def _key(clip: Clip) -> tuple:
+    def _key(clip: Clip, tail: float) -> tuple:
         effects = tuple((e.type, json.dumps(e.params, sort_keys=True)) for e in clip.effects)
-        return clip.media_id, round(clip.in_point, 4), round(clip.duration, 4), clip.speed, effects
+        return clip.media_id, round(clip.in_point, 4), round(clip.duration + tail, 4), clip.speed, effects
 
-    def get(self, clip: Clip, compute: bool = False) -> np.ndarray | None:
+    def get(self, clip: Clip, compute: bool = False, tail: float = 0.0) -> np.ndarray | None:
         """Return the processed sound of a clip.
 
         Parameters
@@ -63,20 +63,22 @@ class AudioEffectCache:
             Audio clip with effects.
         compute : bool
             Compute it now if it is not ready (never in the audio callback: too slow).
+        tail : float
+            Seconds still heard after the end of the clip (transition).
 
         Returns
         -------
         numpy.ndarray or None
             Samples of the whole clip, or None if not computed yet.
         """
-        key = self._key(clip)
+        key = self._key(clip, tail)
         with self._lock:
             if key in self._results:
                 self._results.move_to_end(key)
                 return self._results[key]
         if not compute:
             return None
-        result = self._compute(clip)
+        result = self._compute(clip, tail)
         if result is not None:
             with self._lock:
                 self._results[key] = result
@@ -88,19 +90,20 @@ class AudioEffectCache:
         """Compute the sound of every clip which needs it (blocking)."""
         for track, clip in project.iter_clips():
             if track.kind == AUDIO and is_processed(clip):
-                self.get(clip, compute=True)
+                following = track.transition_after(clip)
+                self.get(clip, compute=True, tail=following.transition_duration if following else 0.0)
 
     def clear(self) -> None:
         """Forget every result (when the project is closed)."""
         with self._lock:
             self._results.clear()
 
-    def _compute(self, clip: Clip) -> np.ndarray | None:
+    def _compute(self, clip: Clip, tail: float) -> np.ndarray | None:
         source = self._store.get(clip.media_id)
         if source is None:
             return None
         start = int(round(clip.in_point * SAMPLE_RATE))
-        count = int(round(clip.duration * SAMPLE_RATE))
+        count = int(round((clip.duration + tail) * SAMPLE_RATE))
         samples = np.array(source[start:start + round(count * clip.speed)], dtype=np.float32)
         if clip.speed != 1 and len(samples):  # changes the length but not the pitch
             samples = pedalboard.time_stretch(samples.T.copy(), SAMPLE_RATE, stretch_factor=clip.speed).T[:count]

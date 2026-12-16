@@ -11,14 +11,14 @@ import math
 from dataclasses import dataclass, replace
 
 from edison.effects.audio import FADE
-from edison.model.project import (AUDIO, EFFECT, IMAGE, TEXT, VIDEO, Clip, EffectInstance, Media, Project, TextContent,
-                                  Track, new_id, shifted_keyframes)
+from edison.model.project import (AUDIO, EFFECT, IMAGE, JOIN_TOLERANCE, TEXT, VIDEO, Clip, EffectInstance, Media,
+                                  Project, TextContent, Track, new_id, shifted_keyframes)
 
 EPSILON = 1e-6
 MIN_CLIP_DURATION = 0.1
 MIN_SPEED, MAX_SPEED = 0.25, 4.0
 MIN_SCALE, MAX_SCALE = 0.05, 4.0  # size of a picture on the output (1.0 = fitted)
-JOIN_TOLERANCE = 1e-3
+MIN_TRANSITION, MAX_TRANSITION = 0.2, 3.0  # seconds
 DEFAULT_EFFECT_BLOCK_DURATION = 3.0
 DEFAULT_TEXT_DURATION = 5.0
 TRACK_PREFIXES = {TEXT: "Texte", VIDEO: "Vidéo", AUDIO: "Audio", EFFECT: "Effets"}
@@ -345,7 +345,8 @@ def cut_clips(project: Project, clip_ids, time: float) -> int:
     for track, clip in targets:
         offset = time - clip.start
         right = replace(clip, id=new_id(), start=time, in_point=clip.source_time(time),
-                        duration=clip.duration - offset, fade_in=0.0, effects=_copy_effects(clip))
+                        duration=clip.duration - offset, fade_in=0.0, effects=_copy_effects(clip),
+                        transition="", transition_duration=0.0)
         if clip.link_id:
             right.link_id = new_links.setdefault(clip.link_id, new_id())
         clip.duration = offset
@@ -402,6 +403,30 @@ def merge_clips(project: Project, track_id: str, left_id: str, right_id: str) ->
         pair_track.clips.remove(pair_right)
 
 
+# ----------------------------------------------------------------- transitions
+def set_transition(project: Project, clip_id: str, kind: str, duration: float = 1.0) -> None:
+    """Choose the transition at the beginning of a clip (``kind`` empty: none).
+
+    The clip must touch the one before it. The clips linked to it (the sound of a video) get the
+    same transition if they also touch another one.
+    """
+    found = project.find_clip(clip_id)
+    if found is None or (kind and found[0].touching_before(found[1]) is None):
+        raise EditError("Une transition se place entre deux clips collés.")
+    for track, clip in [found] + [project.find_clip(c.id) for c in project.linked_clips(found[1])]:
+        if track.touching_before(clip) is not None:
+            clip.transition = kind
+            clip.transition_duration = min(max(duration, MIN_TRANSITION), MAX_TRANSITION, clip.duration) if kind else 0.0
+
+
+def tidy_transitions(project: Project) -> None:
+    """Remove the transitions of the clips which do not touch another one any more (after any edit)."""
+    for track, clip in project.iter_clips():
+        if clip.transition and track.touching_before(clip) is None:
+            clip.transition, clip.transition_duration = "", 0.0
+        clip.transition_duration = min(clip.transition_duration, clip.duration)
+
+
 # -------------------------------------------------------------- other actions
 def delete_clips(project: Project, clip_ids) -> None:
     """Remove clips from the timeline."""
@@ -447,7 +472,7 @@ def duplicate_clips(project: Project, clip_ids) -> list[str]:
     for track, clip in group:
         link_id = new_links.setdefault(clip.link_id, new_id()) if clip.link_id else None
         copy = replace(clip, id=new_id(), start=position + clip.start - first, link_id=link_id,
-                       effects=_copy_effects(clip))
+                       effects=_copy_effects(clip), transition="", transition_duration=0.0)
         track.clips.append(copy)
         track.sort()
         copies.append(copy.id)
