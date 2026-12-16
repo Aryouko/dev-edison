@@ -24,7 +24,7 @@ from edison.media.probe import UnsupportedMediaError, is_supported, probe_media,
 from edison.media.storyboard import Storyboard, build_storyboard
 from edison.model import editing
 from edison.model.editing import EditError
-from edison.model.project import IMAGE, TEXT, VIDEO, Media, Project, TextContent, load_project, save_project
+from edison.model.project import AUDIO, IMAGE, TEXT, VIDEO, Media, Project, TextContent, load_project, save_project
 from edison.render.audio_effects import AudioEffectCache
 from edison.render.renderer import MediaSources, render_frame
 from edison.utils import fit_size
@@ -594,6 +594,13 @@ class ProjectController(QObject):
     def add_track(self, kind: str) -> None:
         """Add an empty track."""
         self._edit("Ajouter une piste", editing.add_track, kind)
+
+    def toggle_track(self, track_id: str) -> None:
+        """Hide or mute a track, or show it again."""
+        track = self.project.get_track(track_id) if self.project else None
+        if track is not None:
+            names = ("Couper le son", "Remettre le son") if track.kind == AUDIO else ("Masquer", "Afficher")
+            self._edit(f"{names[track.hidden]} ({track.name})", editing.toggle_track, track_id)
 
     def remove_track(self, track_id: str) -> None:
         """Remove an empty track."""

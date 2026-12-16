@@ -102,7 +102,7 @@ def visible_layers(project: Project, time: float) -> list[tuple[Clip, Media | No
     The texts are in front of the videos; their media is None.
     """
     layers = []
-    for track in project.tracks_of(TEXT) + project.tracks_of(VIDEO):  # the top-most track is in front
+    for track in project.active_tracks(TEXT) + project.active_tracks(VIDEO):  # the top-most track is in front
         clip = track.clip_at(time)
         media = project.get_media(clip.media_id) if clip else None
         if media is not None or (clip is not None and clip.text is not None):
@@ -170,7 +170,7 @@ def render_frame(project: Project, time: float, width: int, height: int, sources
             if clip.rotation:
                 picture, left, top = _rotate(picture, left, top, clip.rotation, width, height)
             _paste(frame, picture, left, top)
-    for track in project.tracks_of(EFFECT):
+    for track in project.active_tracks(EFFECT):
         block = track.clip_at(time)
         if block is not None:
             frame = apply_video_effects(frame, block, time)
@@ -281,7 +281,7 @@ def mix_audio(project: Project, start: int, count: int, store: AudioStore,
     """
     output = np.zeros((count, CHANNELS), dtype=np.float32)
     stop = start + count
-    for track in project.tracks_of(AUDIO):
+    for track in project.active_tracks(AUDIO):
         for clip in track.clips:
             clip_start = int(round(clip.start * SAMPLE_RATE))
             clip_stop = clip_start + int(round(clip.duration * SAMPLE_RATE))

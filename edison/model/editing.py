@@ -104,6 +104,13 @@ def remove_track(project: Project, track_id: str) -> None:
     project.tracks.remove(track)
 
 
+def toggle_track(project: Project, track_id: str) -> None:
+    """Hide (or mute) a track, or show it again."""
+    track = project.get_track(track_id)
+    if track is not None:
+        track.hidden = not track.hidden
+
+
 # ----------------------------------------------------------------- add a media
 @dataclass
 class AddPlan:

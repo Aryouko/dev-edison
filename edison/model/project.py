@@ -243,12 +243,15 @@ class Track:
         Name displayed in the track header.
     clips : list of Clip
         Clips sorted by start time, never overlapping.
+    hidden : bool
+        True if the track is neither seen nor heard (preview and export).
     """
 
     id: str
     kind: str
     name: str
     clips: list[Clip] = field(default_factory=list)
+    hidden: bool = False
 
     @property
     def end(self) -> float:
@@ -313,6 +316,10 @@ class Project:
         """Return the tracks of a kind, in display order."""
         return [track for track in self.tracks if track.kind == kind]
 
+    def active_tracks(self, kind: str) -> list[Track]:
+        """Return the tracks of a kind which are seen or heard, in display order."""
+        return [track for track in self.tracks_of(kind) if not track.hidden]
+
     def iter_clips(self):
         """Yield ``(track, clip)`` for every clip of the timeline."""
         for track in self.tracks:
@@ -338,7 +345,8 @@ class Project:
         """Return a copy of what an edit of the timeline can change (the tracks)."""
         return {
             "tracks": [
-                {"id": t.id, "kind": t.kind, "name": t.name, "clips": [asdict(c) for c in t.clips]}
+                {"id": t.id, "kind": t.kind, "name": t.name, "hidden": t.hidden,
+                 "clips": [asdict(c) for c in t.clips]}
                 for t in self.tracks
             ],
         }
@@ -346,7 +354,8 @@ class Project:
     def restore_timeline_state(self, state: dict) -> None:
         """Restore a state returned by :meth:`timeline_state`."""
         self.tracks = [
-            Track(t["id"], t["kind"], t["name"], [_clip_from_dict(c) for c in t["clips"]]) for t in state["tracks"]
+            Track(t["id"], t["kind"], t["name"], [_clip_from_dict(c) for c in t["clips"]], t.get("hidden", False))
+            for t in state["tracks"]
         ]
 
     def to_dict(self) -> dict:

@@ -32,6 +32,7 @@ from edison.ui.volume_panel import VolumePanel
 from edison.utils import format_time
 
 HEADER_WIDTH = 132
+TOGGLE_WIDTH = 38  # right part of a header: hide or mute the track
 RULER_HEIGHT = 30
 TRACK_HEIGHT = 48
 TRACK_SPACING = 6
@@ -53,7 +54,7 @@ TRACK_ICONS = {TEXT: "text", VIDEO: "video", AUDIO: "audio", EFFECT: "sparkles"}
 class _Hit:
     """What is under the mouse."""
 
-    area: str  # "ruler", "header", "clip", "edge", "junction", "lane" or "none"
+    area: str  # "ruler", "header", "toggle" (button of a header), "clip", "edge", "junction", "lane" or "none"
     track: Track | None = None
     clip: Clip | None = None
     edge: str = ""
@@ -84,6 +85,12 @@ class _Drop:
     start: float
     plan: editing.AddPlan
     hovered_index: int | None  # track under the mouse (the ghost is drawn there when a new track is needed)
+
+
+def _toggle_label(track: Track) -> str:
+    if track.kind == AUDIO:
+        return "Remettre le son de la piste" if track.hidden else "Couper le son de la piste"
+    return "Afficher la piste" if track.hidden else "Masquer la piste"
 
 
 class TimelineWidget(QWidget):
@@ -223,7 +230,7 @@ class TimelineWidget(QWidget):
         if not top <= y <= top + TRACK_HEIGHT:
             return _Hit("none")
         if x < HEADER_WIDTH:
-            return _Hit("header", track)
+            return _Hit("toggle" if x >= HEADER_WIDTH - TOGGLE_WIDTH else "header", track)
         for left, right in zip(track.clips, track.clips[1:]):
             if abs(left.end - right.start) < editing.JOIN_TOLERANCE and abs(x - self._x_for(right.start)) <= JUNCTION_GRAB:
                 return _Hit("junction", track, left, right=right)
@@ -305,7 +312,7 @@ class TimelineWidget(QWidget):
                 if hit.clip.id not in self._controller.selected_clips:
                     self._controller.select_clips([hit.clip.id])
                 self.clip_menu_requested.emit(hit.clip.id, event.globalPosition().toPoint())
-            elif hit.area == "header":
+            elif hit.area in ("header", "toggle"):
                 self.track_menu_requested.emit(hit.track.id, event.globalPosition().toPoint())
             elif hit.area == "lane":
                 self.lane_menu_requested.emit(hit.track.id, self._time_at(position.x()),
@@ -316,6 +323,8 @@ class TimelineWidget(QWidget):
         if hit.area == "ruler":
             self._drag = _Drag("seek")
             self.seek_requested.emit(self._time_at(position.x()))
+        elif hit.area == "toggle":
+            self._controller.toggle_track(hit.track.id)
         elif hit.area == "junction":
             self._controller.select_junction(hit.track.id, hit.clip.id, hit.right.id)
         elif hit.area == "edge":
@@ -385,11 +394,13 @@ class TimelineWidget(QWidget):
             "junction": Qt.CursorShape.SplitHCursor,
             "clip": Qt.CursorShape.OpenHandCursor,
             "ruler": Qt.CursorShape.PointingHandCursor,
+            "toggle": Qt.CursorShape.PointingHandCursor,
         }
         self.setCursor(cursors.get(hit.area, Qt.CursorShape.ArrowCursor))
         tooltips = {
             "junction": "Jonction : cliquez pour la sélectionner, puis « Fusionner »",
             "edge": "Tirez pour rogner le clip",
+            "toggle": _toggle_label(hit.track) if hit.track else "",
         }
         self.setToolTip(tooltips.get(hit.area, ""))
 
@@ -533,7 +544,7 @@ class TimelineWidget(QWidget):
                 rect = self._clip_rect(index, start, duration)
                 is_new = self._is_new(clip)
                 self._paint_clip(painter, rect, clip, track.kind, is_new or clip.id in selected,
-                                 0.35 if is_moving else 1.0, in_point=in_point,
+                                 0.35 if is_moving or track.hidden else 1.0, in_point=in_point,
                                  note="Aperçu" if is_new else "")
         if moving:  # ghosts at the new position
             for index, track in enumerate(self.project.tracks):
@@ -789,8 +800,13 @@ class TimelineWidget(QWidget):
             painter.fillPath(rounded(rect, 8), QColor(theme.SURFACE_ALT))
             draw_pixmap(painter, QRectF(rect.left() + 10, rect.center().y() - 8, 16, 16),
                         icons.pixmap(TRACK_ICONS[track.kind], theme.TEXT_MUTED, 16))
-            painter.setPen(QColor(theme.TEXT))
-            painter.drawText(rect.adjusted(34, 0, -6, 0), Qt.AlignmentFlag.AlignVCenter, track.name)
+            painter.setPen(QColor(theme.TEXT_DISABLED if track.hidden else theme.TEXT))
+            names = rect.adjusted(34, 0, 12 - TOGGLE_WIDTH, 0)
+            painter.drawText(names, Qt.AlignmentFlag.AlignVCenter, painter.fontMetrics().elidedText(
+                track.name, Qt.TextElideMode.ElideRight, int(names.width())))
+            shown, hidden = ("volume", "mute") if track.kind == AUDIO else ("eye", "eye-off")
+            draw_pixmap(painter, QRectF(rect.right() - 24, rect.center().y() - 8, 16, 16), icons.pixmap(
+                hidden if track.hidden else shown, theme.DANGER if track.hidden else theme.TEXT_MUTED, 16))
         painter.restore()
 
     def _paint_ruler(self, painter: QPainter) -> None:
@@ -1141,6 +1157,10 @@ class TimelinePanel(QWidget):
     def _show_track_menu(self, track_id: str, position: QPoint) -> None:
         track = self._controller.project.get_track(track_id)
         menu = QMenu(self)
+        shown, hidden = ("volume", "mute") if track.kind == AUDIO else ("eye", "eye-off")
+        menu.addAction(icons.icon(shown if track.hidden else hidden, size=16), _toggle_label(track),
+                       lambda: self._controller.toggle_track(track_id))
+        menu.addSeparator()
         remove = menu.addAction(icons.icon("trash", size=16), f"Supprimer la piste « {track.name} »",
                                 lambda: self._controller.remove_track(track_id))
         can_remove = not track.clips and (
