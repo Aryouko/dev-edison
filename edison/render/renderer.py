@@ -242,7 +242,8 @@ def apply_video_effects(picture: np.ndarray, clip: Clip, time: float) -> np.ndar
         plugin = get_effect(effect.type)
         if plugin is None or plugin.kind != VIDEO:
             continue
-        values, local_time = plugin.values(effect.params), time - clip.start
+        local_time = time - clip.start
+        values = plugin.values(effect.params_at(clip.in_point + local_time))
         try:
             colors = plugin.apply(colors, local_time, values, clip.duration)
             if alpha is not None and plugin.moves_pixels:

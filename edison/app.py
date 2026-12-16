@@ -1,5 +1,6 @@
 """Creation of the Qt application."""
 
+import locale
 import logging
 import sys
 
@@ -17,6 +18,9 @@ def create_application(argv: list[str]) -> QApplication:
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("iut-vannes.edison")
     app = QApplication(argv)
+    # Qt has just applied the language of the system: in French, FFmpeg would expect "0,5" instead of "0.5"
+    # in the options of its filters, and would refuse them.
+    locale.setlocale(locale.LC_NUMERIC, "C")
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(APP_NAME)
     app.setStyle("Fusion")

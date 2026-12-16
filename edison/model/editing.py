@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 
 from edison.effects.audio import FADE
 from edison.model.project import (AUDIO, EFFECT, IMAGE, TEXT, VIDEO, Clip, EffectInstance, Media, Project, TextContent,
-                                  Track, new_id)
+                                  Track, new_id, shifted_keyframes)
 
 EPSILON = 1e-6
 MIN_CLIP_DURATION = 0.1
@@ -349,7 +349,7 @@ def can_merge(left: Clip, right: Clip) -> bool:
 
 
 def _effect_settings(clip: Clip) -> list:
-    return [(effect.type, effect.params) for effect in clip.effects]
+    return [(effect.type, effect.params, effect.keyframes) for effect in clip.effects]
 
 
 def _copy_effects(clip: Clip) -> list[EffectInstance]:
@@ -521,8 +521,11 @@ def _check_text(text: TextContent) -> None:
 
 
 # --------------------------------------------------------------------- effects
-def add_effect(project: Project, clip_ids, effect_type: str, params: dict) -> None:
+def add_effect(project: Project, clip_ids, effect_type: str, params: dict, keyframes: dict | None = None) -> None:
     """Apply an effect to clips.
+
+    ``keyframes`` are the animated parameters (see :class:`EffectInstance`), with times
+    counted here from the beginning of each clip.
 
     The fade in / fade out is stored in the ``fade_in`` / ``fade_out`` of the clips
     (the mixer and the waveform use them) instead of their effect list.
@@ -534,11 +537,12 @@ def add_effect(project: Project, clip_ids, effect_type: str, params: dict) -> No
         if effect_type == FADE:
             set_fades(project, clip.id, params.get("fade_in", 0.0), params.get("fade_out", 0.0))
         else:
-            clip.effects.append(EffectInstance(new_id(), effect_type, dict(params)))
+            clip.effects.append(EffectInstance(new_id(), effect_type, dict(params),
+                                               shifted_keyframes(keyframes or {}, clip.in_point)))
 
 
 def add_effect_block(project: Project, start: float, effect_type: str, params: dict,
-                     duration: float = DEFAULT_EFFECT_BLOCK_DURATION) -> Clip:
+                     keyframes: dict | None = None, duration: float = DEFAULT_EFFECT_BLOCK_DURATION) -> Clip:
     """Place an effect block on an effect track: the effect applies to the whole picture.
 
     The block goes on the first effect track free at ``start`` (a new track if needed).
@@ -552,7 +556,8 @@ def add_effect_block(project: Project, start: float, effect_type: str, params: d
     track = next((t for t in project.tracks_of(EFFECT) if not overlaps(t, start, start + duration)), None)
     if track is None:
         track = add_track(project, EFFECT)
-    clip = Clip(new_id(), "", start, 0.0, duration, effects=[EffectInstance(new_id(), effect_type, dict(params))])
+    effect = EffectInstance(new_id(), effect_type, dict(params), shifted_keyframes(keyframes or {}, 0.0))
+    clip = Clip(new_id(), "", start, 0.0, duration, effects=[effect])
     track.clips.append(clip)
     track.sort()
     return clip
@@ -566,9 +571,12 @@ def _find_effect(project: Project, clip_id: str, effect_id: str) -> EffectInstan
     return effect
 
 
-def update_effect(project: Project, clip_id: str, effect_id: str, params: dict) -> None:
-    """Change the settings of an applied effect."""
-    _find_effect(project, clip_id, effect_id).params = dict(params)
+def update_effect(project: Project, clip_id: str, effect_id: str, params: dict, keyframes: dict | None = None) -> None:
+    """Change the settings of an applied effect (``keyframes``: as in :func:`add_effect`, unchanged if not given)."""
+    effect = _find_effect(project, clip_id, effect_id)
+    effect.params = dict(params)
+    if keyframes is not None:
+        effect.keyframes = shifted_keyframes(keyframes, project.find_clip(clip_id)[1].in_point)
 
 
 def remove_effect(project: Project, clip_id: str, effect_id: str) -> None:

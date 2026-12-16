@@ -51,7 +51,8 @@ Les médias de test (`tests/assets/`) sont courts et légers.
 | Annuler / rétablir | Ctrl+Z / Ctrl+Y |
 | Lecture / pause | Espace |
 | Image précédente / suivante | ← / → |
-| Images clés (keyframes) | Losanges jaunes en bas des clips vidéo, sous les miniatures |
+| Animer un effet vidéo | Dans la pop-up des effets, le losange à côté d'un réglage ajoute une keyframe au curseur ; déplacez le curseur dans la barre du clip, changez la valeur, et ainsi de suite. Losanges blancs sur le clip dans la trame |
+| Images clés du fichier (keyframes) | Losanges jaunes en bas des clips vidéo, sous les miniatures |
 | Zoom de la trame | Ctrl + molette (la molette seule fait défiler) |
 | Effets | Bouton « Effet » (Ctrl+E) ou clic droit « Effet… » sur un clip ; sans sélection, l'effet est ajouté sur la piste d'effets et s'applique à toute l'image |
 | Modifier / retirer un effet | Clic droit sur le clip > « Effets appliqués » (double-clic sur un bloc de la piste d'effets) |
@@ -107,5 +108,7 @@ class Vignette(FFmpegEffect):              # filtre FFmpeg : liste avec sorted(a
 ```
 
 Sinon, hériter de `VideoEffect` / `AudioEffect` et écrire le calcul dans `apply` / `process`.
+Un réglage numérique peut être animé par keyframes sans rien ajouter ; `animated=False` l'interdit quand sa
+variation ferait sauter l'image (nombre de paillettes, vitesse d'un mouvement...).
 Les tailles doivent être relatives à la largeur de l'image, pour que l'aperçu (image réduite)
 et l'export (pleine taille) donnent le même résultat.

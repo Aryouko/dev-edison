@@ -47,7 +47,7 @@ class Sparkles(VideoEffect):
     label = "Paillettes"
     description = "Des paillettes scintillent sur l'image."
     params = (
-        Param("density", "Quantité", 40, 5, 150),
+        Param("density", "Quantité", 40, 5, 150, animated=False),
         Param("size", "Taille", 50, 10, 100, suffix=" %"),
         Param("color", "Couleur", "gold", choices=COLORS),
     )
@@ -81,7 +81,7 @@ class ShootingStar(VideoEffect):
     label = "Étoile filante"
     description = "Une étoile traverse l'écran en laissant une traînée."
     params = (
-        Param("period", "Durée d'un passage", 2.0, 0.5, 6.0, 0.1, suffix=" s"),
+        Param("period", "Durée d'un passage", 2.0, 0.5, 6.0, 0.1, suffix=" s", animated=False),
         Param("direction", "Direction", "ltr", choices=(("ltr", "De gauche à droite"), ("rtl", "De droite à gauche"))),
         Param("color", "Couleur", "white", choices=COLORS),
     )
@@ -118,7 +118,7 @@ class Boing(VideoEffect):
     description = "La caméra zoome en montant puis dézoome en redescendant, comme un rebond."
     params = (
         Param("amplitude", "Amplitude", 15, 2, 40, suffix=" %"),
-        Param("frequency", "Rebonds par seconde", 1.5, 0.2, 5.0, 0.1),
+        Param("frequency", "Rebonds par seconde", 1.5, 0.2, 5.0, 0.1, animated=False),
     )
 
     def apply(self, frame, t, values, duration):
@@ -161,7 +161,7 @@ class BlackHole(VideoEffect):
     params = (
         Param("strength", "Intensité", 60, 0, 100, suffix=" %"),
         Param("size", "Taille", 60, 10, 100, suffix=" %"),
-        Param("speed", "Vitesse de rotation", 0.5, 0.0, 3.0, 0.1, suffix=" tour/s"),
+        Param("speed", "Vitesse de rotation", 0.5, 0.0, 3.0, 0.1, suffix=" tour/s", animated=False),
     )
 
     def apply(self, frame, t, values, duration):
