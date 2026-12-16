@@ -6,6 +6,14 @@ import av
 import numpy as np
 
 
+def quarter_turns(frame) -> int:
+    """Number of counterclockwise quarter turns needed to display a frame upright.
+
+    Phones record portrait videos as landscape pictures with a rotation tag.
+    """
+    return round(frame.rotation / 90) % 4
+
+
 class VideoDecoder:
     """Return the picture of a video file at any time.
 
@@ -49,7 +57,7 @@ class VideoDecoder:
         time : float
             Time in the source file, in seconds.
         width, height : int
-            Size of the returned picture.
+            Size of the returned picture (after the rotation asked by the file, if any).
 
         Returns
         -------
@@ -63,7 +71,11 @@ class VideoDecoder:
         frame = self._decode_at(time)
         if frame is None:
             return None
-        picture = frame.to_ndarray(format="rgb24", width=width, height=height)
+        turns = quarter_turns(frame)
+        stored_size = (height, width) if turns % 2 else (width, height)
+        picture = frame.to_ndarray(format="rgb24", width=stored_size[0], height=stored_size[1])
+        if turns:
+            picture = np.ascontiguousarray(np.rot90(picture, turns))
         self._cache[key] = picture
         if len(self._cache) > self.CACHE_SIZE:
             self._cache.popitem(last=False)
