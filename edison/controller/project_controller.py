@@ -358,7 +358,16 @@ class ProjectController(QObject):
         self._readings[task] = done
         self._pool.start(task)
 
+    def discard_recording(self, media: Media) -> None:
+        """Forget a recording which has been read but not added."""
+        self.audio_store.discard(media.id)
+        self.previews.pop(media.id, None)
+        self.waveforms.pop(media.id, None)
+
     def _on_recording_read(self, task, media, preview, waveform) -> None:
+        self.previews[media.id] = preview  # drawn in the timeline before it is added
+        if waveform is not None:
+            self.waveforms[media.id] = waveform
         self._readings.pop(task)((media, preview, waveform), "")
 
     def _on_recording_failed(self, task, reason) -> None:

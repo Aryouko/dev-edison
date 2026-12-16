@@ -44,6 +44,7 @@ class RecordPanel(ToolPanel):
     """
 
     recording_changed = Signal(bool)
+    progressed = Signal(object)  # (start, duration) on the timeline, or None when nothing is being recorded
 
     def __init__(self, controller, player, title: str, parent=None):
         super().__init__(player, controller.project, None, title, "Ajouter", parent)
@@ -63,6 +64,10 @@ class RecordPanel(ToolPanel):
         self.record_button.clicked.connect(self.toggle_recording)
         self.play_along = QCheckBox("Lire le montage pendant l'enregistrement")
         self.play_along.setChecked(True)
+        self.place = QCheckBox("Placer l'enregistrement dans la trame")
+        self.place.setToolTip("Sinon, il est seulement ajouté à vos médias.")
+        self.place.setChecked(True)
+        self.place.toggled.connect(self._on_place_changed)
         self.status = QLabel()
         self.status.setObjectName("Muted")
         self.status.setWordWrap(True)
@@ -115,6 +120,19 @@ class RecordPanel(ToolPanel):
         self.update_inputs()
         if was_recording != (state == RECORDING):
             self.recording_changed.emit(state == RECORDING)
+            self.progressed.emit(None)
+
+    def show_elapsed(self, elapsed: float) -> None:
+        """Show the duration already recorded."""
+        self.time_label.setText(format_time(elapsed))
+        if self.place.isChecked():
+            self.progressed.emit((self._start, elapsed))
+
+    def _on_place_changed(self) -> None:
+        if self._state == RECORDED:
+            self._show_result()
+        elif self._state == READY and self.record_button.isEnabled():
+            self.status.setText(self.ready_text())
 
     def fail(self, message: str) -> None:
         """Go back to the beginning and explain why."""
@@ -196,19 +214,26 @@ class RecordPanel(ToolPanel):
     def _on_read(self, result, error: str) -> None:
         if self._closed:
             if result is not None:
-                self._controller.audio_store.discard(result[0].id)
+                self._controller.discard_recording(result[0])
             return
         if result is None:
             self.fail(error)
             return
         self._result = result
-        duration = result[0].duration
         self._set_state(RECORDED)
-        self.time_label.setText(format_time(duration))
-        self.status.setText("Écoutez le résultat, puis ajoutez-le ou recommencez.")
+        self.time_label.setText(format_time(result[0].duration))
+        self._show_result()
+
+    def _show_result(self) -> None:
+        """Show the recording in the timeline, or play it alone if it only goes to the library."""
+        self._player.pause()
         self.update_preview()
-        start = self._placement()[0] if self.play_along.isChecked() else 0.0
-        self._player.set_range(start, start + duration)
+        start, skipped = self._placement() if self.place.isChecked() else (0.0, 0.0)
+        self.status.setText(
+            "Votre enregistrement est affiché dans la trame. Cliquez sur « Ajouter » pour le garder."
+            if self.place.isChecked() else
+            "Il s'écoute seul. Cliquez sur « Ajouter » pour le garder dans vos médias.")
+        self._player.set_range(start, start + self._result[0].duration - skipped)
         self._player.seek(start)
 
     def _placement(self) -> tuple[float, float]:
@@ -221,7 +246,7 @@ class RecordPanel(ToolPanel):
             return False
         media = self._result[0]
         project.media.append(media)
-        if self.play_along.isChecked():
+        if self.place.isChecked():
             editing.add_recording(project, media, *self._placement())
         else:  # alone, as it goes to the library
             for track in project.tracks:
@@ -230,12 +255,12 @@ class RecordPanel(ToolPanel):
         return True
 
     def commit(self) -> None:
-        place = self._placement() if self.play_along.isChecked() else None
+        place = self._placement() if self.place.isChecked() else None
         self._controller.add_recording(*self._result, place)
 
     def _forget_take(self, remove) -> None:
         if self._result is not None:
-            self._controller.audio_store.discard(self._result[0].id)
+            self._controller.discard_recording(self._result[0])
             self._result = None
         if self._path is not None:
             remove(self._path)
@@ -290,7 +315,7 @@ class VoicePanel(RecordPanel):
         label = QLabel("Micro")
         label.setObjectName("Muted")
         for widget in (label, self.microphones, self.meter, self.time_label, self.record_button, self.status,
-                       self.play_along, self.headphones):
+                       self.place, self.play_along, self.headphones):
             self.content.addWidget(widget)
         self.content.addStretch()
         self._poll = QTimer(self, interval=50)
@@ -319,10 +344,9 @@ class VoicePanel(RecordPanel):
 
     def _on_play_along(self) -> None:
         self.headphones.setEnabled(self.play_along.isChecked())
-        self.status.setText(self.ready_text())
 
     def ready_text(self) -> str:
-        if self.play_along.isChecked():
+        if self.place.isChecked():
             return f"Parlez quand vous voulez : votre voix sera placée au curseur ({format_time(self._start)})."
         return "Le son sera ajouté à vos médias, sans être placé dans la trame."
 
@@ -360,7 +384,7 @@ class VoicePanel(RecordPanel):
     def _update_level(self) -> None:
         self.meter.setValue(round(min(1.0, self._recorder.level) ** 0.5 * 100))  # closer to what is heard
         if self._state == RECORDING:
-            self.time_label.setText(format_time(self._recorder.elapsed))
+            self.show_elapsed(self._recorder.elapsed)
             if self._recorder.error or not self._recorder.active:  # disk full, microphone unplugged
                 self.stop_recording()
 

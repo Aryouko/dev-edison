@@ -208,10 +208,39 @@ def test_sound_alone_goes_to_the_library(qtbot, studio):
     panel = _record(qtbot, studio, 0.3)
     assert not player.playing
     _stop(qtbot, panel)
+    timeline = studio.editor.timeline_panel.timeline
+    assert len(list(timeline.project.iter_clips())) == 3
+    panel.place.setChecked(False)  # can be changed after the recording
+    assert len(list(timeline.project.iter_clips())) == 1
     assert player.duration == pytest.approx(panel._result[0].duration)  # heard alone
     panel.confirm_button.click()
     assert len(controller.project.media) == 2 and controller.project.timeline_state() == state
     assert player.duration == pytest.approx(2.0, abs=0.05)
+
+
+def test_recording_is_shown_in_the_timeline_before_being_added(qtbot, studio):
+    controller, timeline = studio.controller, studio.editor.timeline_panel.timeline
+    studio.show()
+    studio.player.seek(0.5)
+    studio.editor.record_voice()
+    panel = _record(qtbot, studio, 0.4)
+    assert timeline._recording[0] == pytest.approx(0.5, abs=0.05) and timeline._recording[1] > 0.2
+    _stop(qtbot, panel)
+    assert timeline._recording is None
+    (clip,) = [clip for _, clip in timeline.project.iter_clips() if timeline._is_new(clip)]
+    assert clip.start == pytest.approx(0.5, abs=0.1) and clip.media_id in controller.waveforms
+    timeline.grab()  # drawn without error
+    assert controller.project.find_clip(clip.id) is None
+    panel.reject()
+    assert timeline.project is controller.project and clip.media_id not in controller.waveforms
+
+    studio.editor.record_voice()
+    panel = _record(qtbot, studio, 0.2)
+    _stop(qtbot, panel)
+    panel.confirm_button.click()
+    assert timeline.project is controller.project
+    assert not any(timeline._is_new(clip) for _, clip in controller.project.iter_clips())
+    assert len(list(controller.project.iter_clips())) == 3
 
 
 def test_escape_stops_before_cancelling(qtbot, studio, microphone):

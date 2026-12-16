@@ -549,3 +549,40 @@ def test_enter_never_deletes_a_project(qtbot, window, monkeypatch):
 def test_long_lists_are_shortened():
     assert messages.bullet_list(["a", "b"]) == "• a\n• b"
     assert messages.bullet_list([str(i) for i in range(20)]).endswith("• 7\n… et 12 de plus")
+
+
+def test_delete_key_removes_the_selected_media(qtbot, window):
+    from PySide6.QtCore import Qt
+
+    controller, media_list = window.controller, window.editor.import_panel._list
+    controller.create_project("Médias")
+    window._show_page(window.editor)
+    window.show()
+    window.activateWindow()
+    qtbot.waitActive(window)
+    video = _import(qtbot, controller, "sample.mp4")
+    controller.add_media_clip(video.id, 0.0)
+    _import(qtbot, controller, "tone.wav")  # the most recent one is first, after "+"
+
+    def click(row):
+        rect = media_list.visualItemRect(media_list.item(row))
+        qtbot.mouseClick(media_list.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
+
+    clips = len(list(controller.project.iter_clips()))
+    click(1)
+    assert controller.selected_clips  # the clip is still selected, but the media was clicked last
+    qtbot.keyClick(media_list, Qt.Key.Key_Delete)
+    assert [media.name for media in controller.project.media] == [video.name]
+    assert len(list(controller.project.iter_clips())) == clips
+
+    click(1)
+    qtbot.keyClick(media_list, Qt.Key.Key_Delete)  # used in the timeline: refused
+    assert len(controller.project.media) == 1 and len(list(controller.project.iter_clips())) == clips
+
+    controller.select_clips([next(controller.project.iter_clips())[1].id])  # now the key is for the clip
+    assert media_list.selected_media() is None
+    qtbot.keyClick(media_list, Qt.Key.Key_Delete)
+    assert controller.project.duration == 0
+    controller.undo_stack.undo()
+    controller.undo_stack.undo()
+    assert len(controller.project.media) == 2

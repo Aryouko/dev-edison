@@ -37,10 +37,11 @@ Les médias de test (`tests/assets/`) sont courts et légers.
 | Action | Comment |
 |---|---|
 | Importer des médias | Vidéos, sons ou images : case « + » de l'onglet Import, ou glisser des fichiers depuis l'explorateur (une image dure 5 s, rognable librement) |
+| Retirer un média | Le sélectionner dans l'onglet Import, puis Suppr (possible s'il n'est pas utilisé dans la trame) |
 | Ajouter un média à la trame | Glisser sa vignette sur une piste, ou double-cliquer dessus |
 | Superposer une image | La déposer sur une vidéo dans la trame : elle va sur une piste au-dessus. Les zones transparentes (PNG, WebP) laissent voir ce qui est dessous |
 | Ajouter un texte | Bouton « Texte » (Ctrl+T) : il est placé au curseur, sur une piste de texte au premier plan. Double-clic sur le clip dans la trame pour le modifier |
-| Enregistrer une voix-off | Bouton « REC audio » en haut à droite. Le montage se lit pendant l'enregistrement et la voix est placée au curseur ; case décochée, le son va seulement dans les médias. Fichiers gardés dans `Documents/Edison/Enregistrements` |
+| Enregistrer une voix-off | Bouton « REC audio » en haut à droite. Le montage se lit pendant l'enregistrement et la voix s'affiche dans la trame, au curseur ; « Ajouter » la garde. Décochez « Placer l'enregistrement dans la trame » pour la garder seulement dans les médias. Fichiers gardés dans `Documents/Edison/Enregistrements` |
 | Déplacer / redimensionner une image ou un texte | Dans la zone de rendu : cliquer dessus puis glisser (l'élément s'aimante au centre et aux bords) ; tirer un coin ou utiliser la molette pour la taille ; double-clic pour remettre en place |
 | Pivoter une image, une vidéo ou un texte | Tirer la poignée ronde dans la zone de rendu (elle s'aimante tous les 45°), ou clic droit sur le clip > « Rotation » pour un quart de tour |
 | Déplacer un clip | Glisser-déposer (même piste ou autre piste du même type) |

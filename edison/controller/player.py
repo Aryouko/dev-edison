@@ -138,6 +138,11 @@ class Player(QObject):
         return self._position
 
     @property
+    def preview(self):
+        """Temporary project being shown instead of the real one, or None."""
+        return self._preview
+
+    @property
     def duration(self) -> float:
         """Length of the montage, in seconds."""
         return self._current.duration if self._current else 0.0

@@ -156,6 +156,7 @@ class EditorPage(QWidget):
         tool.finished.connect(self._on_tool_finished)
         if isinstance(tool, RecordPanel):
             tool.recording_changed.connect(self.recording_changed)
+            tool.progressed.connect(self.timeline_panel.timeline.set_recording)
         self._lock(True)
         self.side_panel.show_tool(tool)
         self.tool_changed.emit(True)
