@@ -65,7 +65,7 @@ def stylesheet() -> str:
     * {{ color: {TEXT}; font-family: "Segoe UI", "Inter", sans-serif; font-size: 10pt; }}
     QMainWindow, QWidget#Page {{ background: {BACKGROUND}; }}
     QWidget#Transparent {{ background: transparent; }}
-    QDialog, QMessageBox {{ background: {SURFACE}; }}
+    QDialog {{ background: {SURFACE}; }}
     QToolTip {{ background: {SURFACE_ALT}; color: {TEXT}; border: 1px solid {BORDER}; padding: 5px 8px; }}
 
     QWidget#HeaderBar {{ background: {SURFACE}; border-bottom: 1px solid {BORDER}; }}
@@ -76,6 +76,7 @@ def stylesheet() -> str:
     QLabel#HeroTitle {{ font-size: 32pt; font-weight: 800; }}
     QLabel#HeroSubtitle {{ font-size: 13pt; color: {TEXT_MUTED}; }}
     QLabel#DialogTitle {{ font-size: 13pt; font-weight: 700; }}
+    QLabel#Message {{ color: #c9c5d3; }}
     QLabel#Toast {{ background: {SURFACE_ALT}; border: 1px solid {PRIMARY_LIGHT}; border-radius: 10px;
                     padding: 10px 16px; }}
     QFrame#Panel {{ background: {SURFACE}; border-radius: 12px; }}
@@ -97,6 +98,11 @@ def stylesheet() -> str:
     QPushButton#Primary {{ background: {PRIMARY}; border: none; font-weight: 600; }}
     QPushButton#Primary:hover {{ background: {PRIMARY_LIGHT}; }}
     QPushButton#Primary:disabled {{ background: {SURFACE_HOVER}; color: {TEXT_DISABLED}; }}
+    QPushButton#Danger {{ color: {DANGER}; }}
+    QPushButton#Danger:hover {{ border-color: {DANGER}; }}
+    QPushButton#DangerPrimary {{ background: #c62f4c; border: none; font-weight: 600; }}
+    QPushButton#DangerPrimary:hover {{ background: #dc3f5d; }}
+    QDialog QPushButton:focus, QDialog QPushButton#DangerPrimary:focus {{ border: 1px solid {ACCENT}; }}
     QPushButton#Link {{ background: transparent; border: none; padding: 4px 6px; color: {TEXT_MUTED};
                         text-align: left; }}
     QPushButton#Link:hover {{ color: {TEXT}; }}

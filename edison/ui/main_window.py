@@ -4,7 +4,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QAction, QIcon, QKeySequence
-from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMenu, QMenuBar, QMessageBox,
+from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMenu, QMenuBar,
                                QStackedWidget, QToolButton, QWidget)
 
 from edison.config import APP_NAME, ASSETS_DIR, PROJECT_EXTENSION, projects_dir
@@ -12,6 +12,7 @@ from edison.controller.player import Player
 from edison.controller.project_controller import ProjectController
 from edison.controller.recent import delete_project, recent_projects
 from edison.model.project import ProjectFileError
+from edison.ui import messages
 from edison.ui.dialogs import NameDialog
 from edison.ui.editor_page import EditorPage
 from edison.ui.home_page import HomePage
@@ -162,14 +163,10 @@ class MainWindow(QMainWindow):
         """Ask what to do with unsaved changes. Returns False if the user cancels."""
         if not self.controller.is_dirty:
             return True
-        buttons = QMessageBox.StandardButton
-        answer = QMessageBox.question(
-            self, "Modifications non enregistrées",
-            f"Voulez-vous enregistrer les modifications de « {self.controller.project.name} » ?",
-            buttons.Save | buttons.Discard | buttons.Cancel, buttons.Save)
-        if answer == buttons.Save:
+        answer = messages.ask_save(self, self.controller.project.name)
+        if answer == messages.SAVE:
             return self.save_project()
-        return answer == buttons.Discard
+        return answer == messages.DISCARD
 
     def new_project(self) -> None:
         """Ask for a name and create a project."""
@@ -181,7 +178,7 @@ class MainWindow(QMainWindow):
         try:
             self.controller.create_project(name)
         except OSError as error:
-            QMessageBox.critical(self, "Création impossible", f"Le projet n'a pas pu être créé :\n{error}")
+            messages.warning(self, "Création impossible", f"Le projet n'a pas pu être créé :\n{error}")
             return
         self._show_page(self.editor)
 
@@ -196,7 +193,7 @@ class MainWindow(QMainWindow):
         try:
             self.controller.open_project(path)
         except ProjectFileError as error:
-            QMessageBox.critical(self, "Ouverture impossible", str(error))
+            messages.warning(self, "Ouverture impossible", str(error))
             return
         self._show_page(self.editor)
 
@@ -205,7 +202,7 @@ class MainWindow(QMainWindow):
         try:
             self.controller.save()
         except OSError as error:
-            QMessageBox.critical(self, "Enregistrement impossible", f"Le projet n'a pas pu être enregistré :\n{error}")
+            messages.warning(self, "Enregistrement impossible", f"Le projet n'a pas pu être enregistré :\n{error}")
             return False
         return True
 
@@ -219,7 +216,7 @@ class MainWindow(QMainWindow):
         try:
             self.controller.save(path)
         except OSError as error:
-            QMessageBox.critical(self, "Enregistrement impossible", f"Le projet n'a pas pu être enregistré :\n{error}")
+            messages.warning(self, "Enregistrement impossible", f"Le projet n'a pas pu être enregistré :\n{error}")
             return False
         self._update_header()
         return True
@@ -231,17 +228,16 @@ class MainWindow(QMainWindow):
             self.controller.rename(name)
 
     def _confirm_delete(self, name: str) -> bool:
-        answer = QMessageBox.question(
-            self, "Supprimer le projet",
-            f"Supprimer le projet « {name} » ?\n\nLe fichier sera placé dans la corbeille. "
-            "Les vidéos et les sons importés ne sont pas supprimés.")
-        return answer == QMessageBox.StandardButton.Yes
+        return messages.confirm(
+            self, "Supprimer le projet ?",
+            f"« {name} » sera placé dans la corbeille. Les vidéos et les sons importés ne sont pas supprimés.",
+            "Supprimer")
 
     def _move_to_trash(self, path: str) -> None:
         try:
             delete_project(path)
         except OSError as error:
-            QMessageBox.critical(self, "Suppression impossible", str(error))
+            messages.warning(self, "Suppression impossible", str(error))
 
     def delete_project(self, path: str, name: str) -> None:
         """Delete a project of the home page (after confirmation)."""
@@ -258,10 +254,9 @@ class MainWindow(QMainWindow):
             self._show_page(self.home)
 
     def _warn_missing_media(self, names: list) -> None:
-        lines = "\n".join(f"• {name}" for name in names)
-        QMessageBox.warning(self, "Médias introuvables",
-                            f"Ces fichiers ont été déplacés ou supprimés :\n\n{lines}\n\n"
-                            "Leurs clips restent dans la trame mais apparaissent en rouge.")
+        messages.warning(self, "Médias introuvables",
+                         f"Ces fichiers ont été déplacés ou supprimés :\n\n{messages.bullet_list(names)}\n\n"
+                         "Leurs clips restent dans la trame mais apparaissent en rouge.")
 
     def closeEvent(self, event) -> None:
         if self.stack.currentWidget() is self.editor and not self._confirm_discard():

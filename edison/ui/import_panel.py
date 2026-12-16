@@ -5,12 +5,12 @@ import os
 from PySide6.QtCore import QMimeData, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu,
-                               QMessageBox, QPushButton, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
+                               QPushButton, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
 
 from edison.config import AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
 from edison.media.probe import accepted_formats_text
 from edison.model.project import AUDIO, IMAGE, VIDEO
-from edison.ui import icons, theme
+from edison.ui import icons, messages, theme
 from edison.ui.widgets import ComboBox
 from edison.ui.painting import draw_cover, draw_pixmap, rounded, to_qimage
 from edison.utils import format_time
@@ -356,8 +356,8 @@ class ImportPanel(QWidget):
         self._status.setText(f"Import en cours ({pending} fichier{'s' if pending > 1 else ''})…")
 
     def _show_import_errors(self, errors: list) -> None:
-        lines = "\n".join(f"• {name} : {reason}" for name, reason in errors)
-        QMessageBox.warning(
+        lines = messages.bullet_list([f"{name} : {reason}" for name, reason in errors])
+        messages.warning(
             self, "Import impossible",
             f"Certains fichiers n'ont pas pu être importés :\n\n{lines}\n\nFormats acceptés :\n{accepted_formats_text()}",
         )

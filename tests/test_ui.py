@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from PySide6.QtCore import QSettings
 
-from edison.ui import import_panel, theme
+from edison.ui import messages, theme
 from edison.ui.main_window import MainWindow
 
 ASSETS = Path(__file__).parent / "assets"
@@ -46,7 +46,7 @@ def test_create_import_and_undo(qtbot, window):
 
 def test_refused_format_is_reported(qtbot, window, tmp_path, monkeypatch):
     shown = []
-    monkeypatch.setattr(import_panel.QMessageBox, "warning", lambda *args: shown.append(args[2]))
+    monkeypatch.setattr(messages, "warning", lambda *args: shown.append(args[2]))
     window.controller.create_project("Formats")
     fake = tmp_path / "document.pdf"
     fake.write_text("x")
@@ -498,3 +498,54 @@ def test_preview_only_plays_the_selected_clip(qtbot, window):
     player.play()  # without settings, the whole montage is played
     qtbot.waitUntil(lambda: player.position > middle.end + 0.1, timeout=3000)
     player.pause()
+
+
+def test_unsaved_changes_are_asked_in_french(qtbot, window, monkeypatch):
+    from PySide6.QtCore import Qt
+
+    from edison.model.project import TextContent
+
+    controller = window.controller
+    controller.create_project("<b>Montage</b>")
+    window._show_page(window.editor)
+    seen = []
+
+    def answer(action):
+        """Use the next message as the user would, then return the answer of the window."""
+        def run(dialog):
+            dialog.show()
+            seen.append([button.text() for button in dialog.buttons.values()])
+            action(dialog)
+        monkeypatch.setattr(messages.MessageDialog, "exec", run)
+        return window._confirm_discard()
+
+    assert answer(None) is True and not seen  # nothing to save: no question
+    controller.add_text(0.0, TextContent("a"))
+    assert controller.is_dirty
+    assert answer(lambda dialog: qtbot.keyClick(dialog, Qt.Key.Key_Escape)) is False
+    assert answer(lambda dialog: dialog.close()) is False
+    assert answer(lambda dialog: dialog.buttons[messages.DISCARD].click()) is True
+    assert controller.is_dirty
+    assert answer(lambda dialog: qtbot.keyClick(dialog, Qt.Key.Key_Return)) is True  # saves
+    assert not controller.is_dirty
+    assert seen[0] == ["Ne pas enregistrer", "Annuler", "Enregistrer"]
+
+
+def test_enter_never_deletes_a_project(qtbot, window, monkeypatch):
+    from PySide6.QtCore import Qt
+
+    window.controller.create_project("Important")
+    path = Path(window.controller.path)
+
+    def press_enter(dialog):
+        dialog.show()
+        qtbot.keyClick(dialog, Qt.Key.Key_Return)
+
+    monkeypatch.setattr(messages.MessageDialog, "exec", press_enter)
+    window.delete_project(str(path), "Important")
+    assert path.exists()
+
+
+def test_long_lists_are_shortened():
+    assert messages.bullet_list(["a", "b"]) == "• a\n• b"
+    assert messages.bullet_list([str(i) for i in range(20)]).endswith("• 7\n… et 12 de plus")
