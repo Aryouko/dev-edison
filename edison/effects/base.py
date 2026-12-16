@@ -1,6 +1,6 @@
 """Base classes of the effect plugins and their registry (Factory).
 
-An effect declares its parameters; the settings panel of the effects pop-up is
+An effect declares its parameters; the settings panel of the effects panel is
 generated from these declarations. To add an effect, write a subclass decorated
 with :func:`register` in ``video.py`` or ``audio.py``: nothing else has to change.
 
@@ -42,6 +42,9 @@ class Param:
         Unit shown after the value (" %", " s"...).
     choices : tuple of (str, str)
         ``(value, label)`` pairs: the parameter is a list of choices instead of a number.
+    animated : bool
+        The parameter can have keyframes. False when a change during the effect would make it
+        jump (number of sparkles, speed of a movement...).
     """
 
     name: str
@@ -52,6 +55,12 @@ class Param:
     step: float = 1.0
     suffix: str = ""
     choices: tuple = field(default_factory=tuple)
+    animated: bool = True
+
+    @property
+    def can_animate(self) -> bool:
+        """True if the parameter can have keyframes."""
+        return self.animated and not self.choices
 
     def clamp(self, value):
         """Return a valid value (the default if ``value`` is unusable)."""
@@ -73,7 +82,7 @@ class Effect:
     label : str
         Name shown to the user.
     description : str
-        One sentence shown in the effects pop-up.
+        One sentence shown in the effects panel.
     kind : str
         ``VIDEO`` or ``AUDIO``.
     params : tuple of Param

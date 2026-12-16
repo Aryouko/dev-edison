@@ -61,11 +61,12 @@ def stylesheet() -> str:
     from edison.ui.icons import icon_file  # late import: icons depend on this module
 
     chevron = icon_file("chevron-down", TEXT_MUTED, 14)
+    check = icon_file("check", TEXT, 14)
     return f"""
     * {{ color: {TEXT}; font-family: "Segoe UI", "Inter", sans-serif; font-size: 10pt; }}
     QMainWindow, QWidget#Page {{ background: {BACKGROUND}; }}
     QWidget#Transparent {{ background: transparent; }}
-    QDialog, QMessageBox {{ background: {SURFACE}; }}
+    QDialog {{ background: {SURFACE}; }}
     QToolTip {{ background: {SURFACE_ALT}; color: {TEXT}; border: 1px solid {BORDER}; padding: 5px 8px; }}
 
     QWidget#HeaderBar {{ background: {SURFACE}; border-bottom: 1px solid {BORDER}; }}
@@ -76,9 +77,13 @@ def stylesheet() -> str:
     QLabel#HeroTitle {{ font-size: 32pt; font-weight: 800; }}
     QLabel#HeroSubtitle {{ font-size: 13pt; color: {TEXT_MUTED}; }}
     QLabel#DialogTitle {{ font-size: 13pt; font-weight: 700; }}
+    QLabel#RecordTime {{ font-size: 26pt; font-weight: 700; }}
+    QLabel#Recording {{ color: {DANGER}; font-weight: 600; }}
+    QLabel#Message {{ color: #c9c5d3; }}
     QLabel#Toast {{ background: {SURFACE_ALT}; border: 1px solid {PRIMARY_LIGHT}; border-radius: 10px;
                     padding: 10px 16px; }}
     QFrame#Panel {{ background: {SURFACE}; border-radius: 12px; }}
+    QFrame#Remote {{ background: {SURFACE}; border: 1px solid {DANGER}; }}
     QFrame#TabBar {{ background: {BACKGROUND}; border-radius: 10px; }}
 
     QMenuBar {{ background: transparent; }}
@@ -97,6 +102,11 @@ def stylesheet() -> str:
     QPushButton#Primary {{ background: {PRIMARY}; border: none; font-weight: 600; }}
     QPushButton#Primary:hover {{ background: {PRIMARY_LIGHT}; }}
     QPushButton#Primary:disabled {{ background: {SURFACE_HOVER}; color: {TEXT_DISABLED}; }}
+    QPushButton#Danger {{ color: {DANGER}; }}
+    QPushButton#Danger:hover {{ border-color: {DANGER}; }}
+    QPushButton#DangerPrimary {{ background: #c62f4c; border: none; font-weight: 600; }}
+    QPushButton#DangerPrimary:hover {{ background: #dc3f5d; }}
+    QDialog QPushButton:focus, QDialog QPushButton#DangerPrimary:focus {{ border: 1px solid {ACCENT}; }}
     QPushButton#Link {{ background: transparent; border: none; padding: 4px 6px; color: {TEXT_MUTED};
                         text-align: left; }}
     QPushButton#Link:hover {{ color: {TEXT}; }}
@@ -133,6 +143,15 @@ def stylesheet() -> str:
     QProgressBar {{ background: {BACKGROUND}; border: none; border-radius: 6px; height: 12px;
                     text-align: center; font-size: 8pt; color: {TEXT}; }}
     QProgressBar::chunk {{ background: {PRIMARY_LIGHT}; border-radius: 6px; }}
+
+    QProgressBar#Meter {{ height: 6px; max-height: 6px; border-radius: 3px; }}
+    QProgressBar#Meter::chunk {{ background: {ACCENT}; border-radius: 3px; }}
+    QCheckBox {{ spacing: 9px; padding: 2px 0; }}
+    QCheckBox:disabled {{ color: {TEXT_DISABLED}; }}
+    QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid #4a4558; border-radius: 5px;
+                            background: {BACKGROUND}; }}
+    QCheckBox::indicator:hover {{ border-color: {PRIMARY_LIGHT}; }}
+    QCheckBox::indicator:checked {{ background: {PRIMARY}; border-color: {PRIMARY}; image: url("{check}"); }}
 
     QSlider::groove:horizontal {{ height: 4px; background: {SURFACE_HOVER}; border-radius: 2px; }}
     QSlider::sub-page:horizontal {{ background: {ACCENT}; border-radius: 2px; }}

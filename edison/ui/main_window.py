@@ -2,16 +2,17 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QIcon, QKeySequence
-from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMenu, QMenuBar, QMessageBox,
+from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMenu, QMenuBar,
                                QStackedWidget, QToolButton, QWidget)
 
 from edison.config import APP_NAME, ASSETS_DIR, PROJECT_EXTENSION, projects_dir
 from edison.controller.player import Player
 from edison.controller.project_controller import ProjectController
-from edison.controller.recent import delete_project, recent_projects
+from edison.controller.recent import delete_project, find_backup, recent_projects, remove_backup
 from edison.model.project import ProjectFileError
+from edison.ui import icons, messages, theme
 from edison.ui.dialogs import NameDialog
 from edison.ui.editor_page import EditorPage
 from edison.ui.home_page import HomePage
@@ -21,7 +22,7 @@ PROJECT_FILTER = f"Projets Edison (*{PROJECT_EXTENSION})"
 
 
 class HeaderBar(QWidget):
-    """Top bar: logo + title (back to the home page), project name, "Fichier" menu, save status."""
+    """Top bar: logo + title (back to the home page), project name, "Fichier" menu, save status, recording."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -42,6 +43,13 @@ class HeaderBar(QWidget):
         self.menu_bar.setNativeMenuBar(False)
         self.status_label = QLabel()
         self.status_label.setObjectName("Muted")
+        self.record_audio_button = self._record_button("microphone", "REC audio", "Enregistrer une voix-off au micro")
+        self.record_video_button = self._record_button("camera", "REC vidéo", "Filmer la webcam ou l'écran")
+        self.recording_label = QLabel("●  Enregistrement")
+        self.recording_label.setObjectName("Recording")
+        self.recording_label.hide()
+        self._blink = QTimer(self, interval=600)
+        self._blink.timeout.connect(self._on_blink)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 6, 18, 6)
         layout.setSpacing(8)
@@ -51,6 +59,31 @@ class HeaderBar(QWidget):
         layout.addWidget(self.menu_bar, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addStretch()
         layout.addWidget(self.status_label)
+        layout.addSpacing(8)
+        layout.addWidget(self.recording_label)
+        layout.addWidget(self.record_audio_button)
+        layout.addWidget(self.record_video_button)
+
+    @staticmethod
+    def _record_button(icon: str, text: str, tooltip: str) -> QToolButton:
+        button = QToolButton()
+        button.setObjectName("ToolbarButton")
+        button.setIcon(icons.icon(icon, theme.DANGER, 18))
+        button.setText(text)
+        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        button.setToolTip(tooltip)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        return button
+
+    def set_recording(self, recording: bool) -> None:
+        """Show that a recording is in progress, wherever the user looks."""
+        self.recording_label.setVisible(recording)
+        self._on_blink(restart=True)
+        self._blink.start() if recording else self._blink.stop()
+
+    def _on_blink(self, restart: bool = False) -> None:
+        dot = "○" if not restart and self.recording_label.text().startswith("●") else "●"
+        self.recording_label.setText(f"{dot}  Enregistrement")
 
 
 class MainWindow(QMainWindow):
@@ -75,6 +108,11 @@ class MainWindow(QMainWindow):
         self.home.delete_project_requested.connect(self.delete_project)
         self.home.browse_requested.connect(self.open_project)
         self.editor = EditorPage(self.controller, self.player)
+        self.header.record_audio_button.clicked.connect(self.editor.record_voice)
+        self.header.record_video_button.clicked.connect(self.editor.record_video)
+        self.editor.tool_changed.connect(self.header.record_audio_button.setDisabled)
+        self.editor.tool_changed.connect(self.header.record_video_button.setDisabled)
+        self.editor.recording_changed.connect(self.header.set_recording)
         self.stack = QStackedWidget()
         self.stack.addWidget(self.home)
         self.stack.addWidget(self.editor)
@@ -145,6 +183,8 @@ class MainWindow(QMainWindow):
     def _update_header(self) -> None:
         project = self.controller.project
         in_project = project is not None and self.stack.currentWidget() is self.editor
+        self.header.record_audio_button.setVisible(in_project)
+        self.header.record_video_button.setVisible(in_project)
         self.header.project_label.setVisible(in_project)  # hidden on the home page: "Fichier" follows the title
         if not in_project:
             self.header.status_label.setText("")
@@ -162,14 +202,10 @@ class MainWindow(QMainWindow):
         """Ask what to do with unsaved changes. Returns False if the user cancels."""
         if not self.controller.is_dirty:
             return True
-        buttons = QMessageBox.StandardButton
-        answer = QMessageBox.question(
-            self, "Modifications non enregistrées",
-            f"Voulez-vous enregistrer les modifications de « {self.controller.project.name} » ?",
-            buttons.Save | buttons.Discard | buttons.Cancel, buttons.Save)
-        if answer == buttons.Save:
+        answer = messages.ask_save(self, self.controller.project.name)
+        if answer == messages.SAVE:
             return self.save_project()
-        return answer == buttons.Discard
+        return answer == messages.DISCARD
 
     def new_project(self) -> None:
         """Ask for a name and create a project."""
@@ -181,7 +217,7 @@ class MainWindow(QMainWindow):
         try:
             self.controller.create_project(name)
         except OSError as error:
-            QMessageBox.critical(self, "Création impossible", f"Le projet n'a pas pu être créé :\n{error}")
+            messages.warning(self, "Création impossible", f"Le projet n'a pas pu être créé :\n{error}")
             return
         self._show_page(self.editor)
 
@@ -193,10 +229,18 @@ class MainWindow(QMainWindow):
             path, _ = QFileDialog.getOpenFileName(self, "Ouvrir un projet", str(projects_dir()), PROJECT_FILTER)
             if not path:
                 return
+        recover = False
+        if find_backup(path) is not None:
+            answer = messages.ask_recovery(self, Path(path).stem)
+            if answer == messages.CANCEL:
+                return
+            recover = answer == messages.RECOVER
+            if not recover:
+                remove_backup(path)
         try:
-            self.controller.open_project(path)
+            self.controller.open_project(path, recover)
         except ProjectFileError as error:
-            QMessageBox.critical(self, "Ouverture impossible", str(error))
+            messages.warning(self, "Ouverture impossible", str(error))
             return
         self._show_page(self.editor)
 
@@ -205,7 +249,7 @@ class MainWindow(QMainWindow):
         try:
             self.controller.save()
         except OSError as error:
-            QMessageBox.critical(self, "Enregistrement impossible", f"Le projet n'a pas pu être enregistré :\n{error}")
+            messages.warning(self, "Enregistrement impossible", f"Le projet n'a pas pu être enregistré :\n{error}")
             return False
         return True
 
@@ -219,7 +263,7 @@ class MainWindow(QMainWindow):
         try:
             self.controller.save(path)
         except OSError as error:
-            QMessageBox.critical(self, "Enregistrement impossible", f"Le projet n'a pas pu être enregistré :\n{error}")
+            messages.warning(self, "Enregistrement impossible", f"Le projet n'a pas pu être enregistré :\n{error}")
             return False
         self._update_header()
         return True
@@ -231,17 +275,16 @@ class MainWindow(QMainWindow):
             self.controller.rename(name)
 
     def _confirm_delete(self, name: str) -> bool:
-        answer = QMessageBox.question(
-            self, "Supprimer le projet",
-            f"Supprimer le projet « {name} » ?\n\nLe fichier sera placé dans la corbeille. "
-            "Les vidéos et les sons importés ne sont pas supprimés.")
-        return answer == QMessageBox.StandardButton.Yes
+        return messages.confirm(
+            self, "Supprimer le projet ?",
+            f"« {name} » sera placé dans la corbeille. Les vidéos et les sons importés ne sont pas supprimés.",
+            "Supprimer")
 
     def _move_to_trash(self, path: str) -> None:
         try:
             delete_project(path)
         except OSError as error:
-            QMessageBox.critical(self, "Suppression impossible", str(error))
+            messages.warning(self, "Suppression impossible", str(error))
 
     def delete_project(self, path: str, name: str) -> None:
         """Delete a project of the home page (after confirmation)."""
@@ -258,10 +301,9 @@ class MainWindow(QMainWindow):
             self._show_page(self.home)
 
     def _warn_missing_media(self, names: list) -> None:
-        lines = "\n".join(f"• {name}" for name in names)
-        QMessageBox.warning(self, "Médias introuvables",
-                            f"Ces fichiers ont été déplacés ou supprimés :\n\n{lines}\n\n"
-                            "Leurs clips restent dans la trame mais apparaissent en rouge.")
+        messages.warning(self, "Médias introuvables",
+                         f"Ces fichiers ont été déplacés ou supprimés :\n\n{messages.bullet_list(names)}\n\n"
+                         "Leurs clips restent dans la trame mais apparaissent en rouge.")
 
     def closeEvent(self, event) -> None:
         if self.stack.currentWidget() is self.editor and not self._confirm_discard():

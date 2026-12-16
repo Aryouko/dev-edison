@@ -11,13 +11,14 @@ import math
 from dataclasses import dataclass, replace
 
 from edison.effects.audio import FADE
-from edison.model.project import (AUDIO, EFFECT, IMAGE, TEXT, VIDEO, Clip, EffectInstance, Media, Project, TextContent,
-                                  Track, new_id)
+from edison.model.project import (AUDIO, EFFECT, IMAGE, JOIN_TOLERANCE, TEXT, VIDEO, Clip, EffectInstance, Media,
+                                  Project, TextContent, Track, new_id, shifted_keyframes)
 
 EPSILON = 1e-6
 MIN_CLIP_DURATION = 0.1
+MIN_SPEED, MAX_SPEED = 0.25, 4.0
 MIN_SCALE, MAX_SCALE = 0.05, 4.0  # size of a picture on the output (1.0 = fitted)
-JOIN_TOLERANCE = 1e-3
+MIN_TRANSITION, MAX_TRANSITION = 0.2, 3.0  # seconds
 DEFAULT_EFFECT_BLOCK_DURATION = 3.0
 DEFAULT_TEXT_DURATION = 5.0
 TRACK_PREFIXES = {TEXT: "Texte", VIDEO: "Vidéo", AUDIO: "Audio", EFFECT: "Effets"}
@@ -104,6 +105,13 @@ def remove_track(project: Project, track_id: str) -> None:
     project.tracks.remove(track)
 
 
+def toggle_track(project: Project, track_id: str) -> None:
+    """Hide (or mute) a track, or show it again."""
+    track = project.get_track(track_id)
+    if track is not None:
+        track.hidden = not track.hidden
+
+
 # ----------------------------------------------------------------- add a media
 @dataclass
 class AddPlan:
@@ -173,6 +181,20 @@ def add_media(project: Project, media: Media, start: float, hovered_track_id: st
         audio_track.clips.append(audio_clip)
         audio_track.sort()
         clips.append(audio_clip)
+    return clips
+
+
+def add_recording(project: Project, media: Media, start: float, skipped: float = 0.0) -> list[Clip]:
+    """Place a recording on the timeline, without its first ``skipped`` seconds.
+
+    They are only trimmed: they can be shown again by dragging the left edge of the clip.
+    """
+    clips = add_media(project, media, start)
+    skipped = min(skipped, media.duration - MIN_CLIP_DURATION)
+    if skipped > 0:
+        for clip in clips:
+            clip.in_point += skipped
+            clip.duration -= skipped
     return clips
 
 
@@ -271,11 +293,11 @@ def trim_bounds(project: Project, clip_id: str, edge: str) -> tuple[float, float
             in_point = clip.in_point
         previous_end, next_start = _neighbours(track, clip)
         if edge == "start":
-            low = max(low, -in_point, previous_end - clip.start)
+            low = max(low, -in_point / clip.speed, previous_end - clip.start)
             high = min(high, clip.duration - MIN_CLIP_DURATION)
         else:
             low = max(low, MIN_CLIP_DURATION - clip.duration)
-            high = min(high, media_duration - clip.source_end, next_start - clip.end)
+            high = min(high, (media_duration - clip.source_end) / clip.speed, next_start - clip.end)
     return (low, high) if low <= high else (0.0, 0.0)
 
 
@@ -295,7 +317,7 @@ def trim_clip(project: Project, clip_id: str, edge: str, delta: float) -> float:
     for track, clip in [found] + [project.find_clip(c.id) for c in project.linked_clips(found[1])]:
         if edge == "start":
             clip.start += delta
-            clip.in_point += delta
+            clip.in_point += delta * clip.speed
             clip.duration -= delta
         else:
             clip.duration += delta
@@ -322,8 +344,9 @@ def cut_clips(project: Project, clip_ids, time: float) -> int:
     new_links: dict[str, str] = {}
     for track, clip in targets:
         offset = time - clip.start
-        right = replace(clip, id=new_id(), start=time, in_point=clip.in_point + offset,
-                        duration=clip.duration - offset, fade_in=0.0, effects=_copy_effects(clip))
+        right = replace(clip, id=new_id(), start=time, in_point=clip.source_time(time),
+                        duration=clip.duration - offset, fade_in=0.0, effects=_copy_effects(clip),
+                        transition="", transition_duration=0.0)
         if clip.link_id:
             right.link_id = new_links.setdefault(clip.link_id, new_id())
         clip.duration = offset
@@ -340,6 +363,7 @@ def can_merge(left: Clip, right: Clip) -> bool:
     return (
         left.media_id == right.media_id
         and left.text == right.text
+        and left.speed == right.speed
         and abs(left.end - right.start) < JOIN_TOLERANCE
         and abs(left.source_end - right.in_point) < JOIN_TOLERANCE
         and _effect_settings(left) == _effect_settings(right)
@@ -349,7 +373,7 @@ def can_merge(left: Clip, right: Clip) -> bool:
 
 
 def _effect_settings(clip: Clip) -> list:
-    return [(effect.type, effect.params) for effect in clip.effects]
+    return [(effect.type, effect.params, effect.keyframes) for effect in clip.effects]
 
 
 def _copy_effects(clip: Clip) -> list[EffectInstance]:
@@ -377,6 +401,30 @@ def merge_clips(project: Project, track_id: str, left_id: str, right_id: str) ->
         pair_left.duration = pair_right.end - pair_left.start
         pair_left.fade_out = pair_right.fade_out
         pair_track.clips.remove(pair_right)
+
+
+# ----------------------------------------------------------------- transitions
+def set_transition(project: Project, clip_id: str, kind: str, duration: float = 1.0) -> None:
+    """Choose the transition at the beginning of a clip (``kind`` empty: none).
+
+    The clip must touch the one before it. The clips linked to it (the sound of a video) get the
+    same transition if they also touch another one.
+    """
+    found = project.find_clip(clip_id)
+    if found is None or (kind and found[0].touching_before(found[1]) is None):
+        raise EditError("Une transition se place entre deux clips collés.")
+    for track, clip in [found] + [project.find_clip(c.id) for c in project.linked_clips(found[1])]:
+        if track.touching_before(clip) is not None:
+            clip.transition = kind
+            clip.transition_duration = min(max(duration, MIN_TRANSITION), MAX_TRANSITION, clip.duration) if kind else 0.0
+
+
+def tidy_transitions(project: Project) -> None:
+    """Remove the transitions of the clips which do not touch another one any more (after any edit)."""
+    for track, clip in project.iter_clips():
+        if clip.transition and track.touching_before(clip) is None:
+            clip.transition, clip.transition_duration = "", 0.0
+        clip.transition_duration = min(clip.transition_duration, clip.duration)
 
 
 # -------------------------------------------------------------- other actions
@@ -424,11 +472,37 @@ def duplicate_clips(project: Project, clip_ids) -> list[str]:
     for track, clip in group:
         link_id = new_links.setdefault(clip.link_id, new_id()) if clip.link_id else None
         copy = replace(clip, id=new_id(), start=position + clip.start - first, link_id=link_id,
-                       effects=_copy_effects(clip))
+                       effects=_copy_effects(clip), transition="", transition_duration=0.0)
         track.clips.append(copy)
         track.sort()
         copies.append(copy.id)
     return copies
+
+
+def has_speed(project: Project, clip: Clip) -> bool:
+    """Return True if the speed of a clip can be changed (not for an image, a text or an effect)."""
+    media = project.get_media(clip.media_id)
+    return media is not None and media.kind != IMAGE
+
+
+def set_speed(project: Project, clip_ids, speed: float) -> None:
+    """Change the speed of clips and of their linked clips: their length changes, not their start."""
+    speed = min(max(speed, MIN_SPEED), MAX_SPEED)
+    group = [(track, clip) for track, clip in _group(project, expand_links(project, clip_ids))
+             if has_speed(project, clip)]
+    if not group:
+        raise EditError("Seuls les vidéos et les sons ont une vitesse.")
+    durations = {clip.id: clip.duration * clip.speed / speed for _, clip in group}
+    if min(durations.values()) < MIN_CLIP_DURATION - EPSILON:
+        raise EditError("Ce clip est trop court pour être autant accéléré.")
+    for track in project.tracks:
+        for clip, following in zip(track.clips, track.clips[1:]):
+            if clip.start + durations.get(clip.id, clip.duration) > following.start + EPSILON:
+                raise EditError("Il n'y a pas assez de place : le clip ralenti toucherait le suivant. "
+                                "Déplacez d'abord le clip suivant.")
+    for _, clip in group:
+        clip.duration, clip.speed = durations[clip.id], speed
+        _clamp_fades(clip)
 
 
 def set_volume(project: Project, clip_ids, volume: float) -> None:
@@ -521,8 +595,11 @@ def _check_text(text: TextContent) -> None:
 
 
 # --------------------------------------------------------------------- effects
-def add_effect(project: Project, clip_ids, effect_type: str, params: dict) -> None:
-    """Apply an effect to clips.
+def add_effect(project: Project, clip_ids, effect_type: str, params: dict, keyframes: dict | None = None) -> None:
+    """Apply an effect to clips. A clip never has the same effect twice: its settings are replaced.
+
+    ``keyframes`` are the animated parameters (see :class:`EffectInstance`), with times
+    counted here from the beginning of each clip.
 
     The fade in / fade out is stored in the ``fade_in`` / ``fade_out`` of the clips
     (the mixer and the waveform use them) instead of their effect list.
@@ -533,12 +610,18 @@ def add_effect(project: Project, clip_ids, effect_type: str, params: dict) -> No
     for _, clip in group:
         if effect_type == FADE:
             set_fades(project, clip.id, params.get("fade_in", 0.0), params.get("fade_out", 0.0))
+            continue
+        existing = [effect for effect in clip.effects if effect.type == effect_type]
+        if existing:
+            update_effect(project, clip.id, existing[0].id, params, keyframes or {})
+            clip.effects = [effect for effect in clip.effects if effect not in existing[1:]]  # older projects
         else:
-            clip.effects.append(EffectInstance(new_id(), effect_type, dict(params)))
+            clip.effects.append(EffectInstance(new_id(), effect_type, dict(params),
+                                               clip.to_source(keyframes or {})))
 
 
 def add_effect_block(project: Project, start: float, effect_type: str, params: dict,
-                     duration: float = DEFAULT_EFFECT_BLOCK_DURATION) -> Clip:
+                     keyframes: dict | None = None, duration: float = DEFAULT_EFFECT_BLOCK_DURATION) -> Clip:
     """Place an effect block on an effect track: the effect applies to the whole picture.
 
     The block goes on the first effect track free at ``start`` (a new track if needed).
@@ -552,7 +635,8 @@ def add_effect_block(project: Project, start: float, effect_type: str, params: d
     track = next((t for t in project.tracks_of(EFFECT) if not overlaps(t, start, start + duration)), None)
     if track is None:
         track = add_track(project, EFFECT)
-    clip = Clip(new_id(), "", start, 0.0, duration, effects=[EffectInstance(new_id(), effect_type, dict(params))])
+    effect = EffectInstance(new_id(), effect_type, dict(params), shifted_keyframes(keyframes or {}, 0.0))
+    clip = Clip(new_id(), "", start, 0.0, duration, effects=[effect])
     track.clips.append(clip)
     track.sort()
     return clip
@@ -566,9 +650,12 @@ def _find_effect(project: Project, clip_id: str, effect_id: str) -> EffectInstan
     return effect
 
 
-def update_effect(project: Project, clip_id: str, effect_id: str, params: dict) -> None:
-    """Change the settings of an applied effect."""
-    _find_effect(project, clip_id, effect_id).params = dict(params)
+def update_effect(project: Project, clip_id: str, effect_id: str, params: dict, keyframes: dict | None = None) -> None:
+    """Change the settings of an applied effect (``keyframes``: as in :func:`add_effect`, unchanged if not given)."""
+    effect = _find_effect(project, clip_id, effect_id)
+    effect.params = dict(params)
+    if keyframes is not None:
+        effect.keyframes = project.find_clip(clip_id)[1].to_source(keyframes)
 
 
 def remove_effect(project: Project, clip_id: str, effect_id: str) -> None:

@@ -43,6 +43,20 @@ def projects_dir() -> Path:
     return path
 
 
+def recordings_dir() -> Path:
+    """Return the folder of the sounds and videos recorded in Edison (created if needed)."""
+    path = projects_dir() / "Enregistrements"
+    path.mkdir(exist_ok=True)
+    return path
+
+
+def backups_dir() -> Path:
+    """Return the folder of the automatic backups (created if needed)."""
+    path = projects_dir() / ".secours"
+    path.mkdir(exist_ok=True)
+    return path
+
+
 def cache_dir() -> Path:
     """Return the folder holding decoded audio files.
 

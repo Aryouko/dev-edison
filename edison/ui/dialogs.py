@@ -1,7 +1,6 @@
-"""Small dialogs: project name, clip volume."""
+"""Small dialogs: project name."""
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSlider, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 
 class _Dialog(QDialog):
@@ -54,31 +53,3 @@ class NameDialog(_Dialog):
         """Show the dialog and return the name, or None if cancelled."""
         dialog = cls(parent, title, confirm_text, name)
         return dialog.edit.text().strip() if dialog.exec() == QDialog.DialogCode.Accepted else None
-
-
-class VolumeDialog(_Dialog):
-    """Choose the volume of audio clips (0 to 200 %)."""
-
-    def __init__(self, parent, volume: float):
-        super().__init__(parent, "Volume", "Appliquer")
-        self.slider = QSlider(Qt.Orientation.Horizontal)
-        self.slider.setRange(0, 200)
-        self.slider.setValue(round(volume * 100))
-        value = QLabel()
-        value.setMinimumWidth(48)
-        value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.slider.valueChanged.connect(lambda v: value.setText(f"{v} %"))
-        value.setText(f"{self.slider.value()} %")
-        row = QHBoxLayout()
-        row.addWidget(self.slider)
-        row.addWidget(value)
-        hint = QLabel("100 % correspond au volume d'origine.")
-        hint.setObjectName("Muted")
-        self.content.addLayout(row)
-        self.content.addWidget(hint)
-
-    @classmethod
-    def ask(cls, parent, volume: float) -> float | None:
-        """Show the dialog and return the volume (1.0 = 100 %), or None if cancelled."""
-        dialog = cls(parent, volume)
-        return dialog.slider.value() / 100 if dialog.exec() == QDialog.DialogCode.Accepted else None

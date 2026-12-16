@@ -5,7 +5,7 @@
 * Sound is mixed by :func:`mix_audio` inside the ``sounddevice`` callback.
 * Both threads read a copy of the project, refreshed after every change,
   so the interface can edit the project while they read it.
-* The effects pop-up can show a temporary version of the project
+* The effects panel can show a temporary version of the project
   (:meth:`Player.set_preview`) without changing the real one.
 """
 
@@ -20,7 +20,8 @@ from PySide6.QtCore import QObject, QThread, QTimer, Signal
 from PySide6.QtGui import QImage
 
 from edison.config import CHANNELS, SAMPLE_RATE
-from edison.render.audio_effects import audio_effects
+from edison.model.project import AUDIO
+from edison.render.audio_effects import is_processed
 from edison.render.renderer import MediaSources, mix_audio, preview_size, render_frame
 
 try:
@@ -107,16 +108,21 @@ class Player(QObject):
         super().__init__(parent)
         self._controller = controller
         self._snapshot = None  # copy of the project
-        self._preview = None  # temporary project shown by the effects pop-up
+        self._preview = None  # temporary project shown by the effects panel
         self._current = None  # what is played: the preview if any, else the copy
         self._position = 0.0
+        self._range: tuple[float, float] | None = None  # part played while the settings of a tool are open
         self._playing = False
+        self._held = False  # a recording is in progress: the playback must not be disturbed
+        self._silent = False
+        self.started_at: float | None = None  # perf_counter() of the last start
         self._volume = 1.0
         self._muted = False
         self._clock_start = 0.0
         self._position_start = 0.0
         self._audio_sample = 0
         self._stream = None
+        self._preparing = threading.Lock()
         self._timer = QTimer(self)
         self._timer.setInterval(15)
         self._timer.timeout.connect(self._tick)
@@ -132,6 +138,11 @@ class Player(QObject):
     def position(self) -> float:
         """Current time, in seconds."""
         return self._position
+
+    @property
+    def preview(self):
+        """Temporary project being shown instead of the real one, or None."""
+        return self._preview
 
     @property
     def duration(self) -> float:
@@ -161,19 +172,26 @@ class Player(QObject):
     # --------------------------------------------------------------- actions
     def toggle(self) -> None:
         """Play or pause."""
+        if self._held:
+            return
         if self._playing:
             self.pause()
         else:
             self.play()
 
     def play(self) -> None:
-        """Start playback from the current position (from the start if at the end)."""
-        if self._playing or self.duration <= 0:
+        """Start playback from the current position (from the start if at the end).
+
+        With a range (see :meth:`set_range`), only this part is played.
+        """
+        start, end = self._played_part()
+        if self._playing or end <= start:
             return
-        if self._position >= self.duration - 1e-3:
-            self._position = 0.0
+        if not start - 1e-3 <= self._position < end - 1e-3:
+            self._position = start
         self._playing = True
         self._restart_clock()
+        self.started_at = self._clock_start
         self._start_audio()
         self._timer.start()
         self.playing_changed.emit(True)
@@ -189,6 +207,10 @@ class Player(QObject):
 
     def seek(self, position: float) -> None:
         """Go to ``position`` (in seconds)."""
+        if not self._held:
+            self._go_to(position)
+
+    def _go_to(self, position: float) -> None:
         self._position = min(max(position, 0.0), self.duration)
         if self._playing:
             self._restart_clock()
@@ -213,6 +235,24 @@ class Player(QObject):
         """Mute or unmute the sound."""
         self._muted = muted
         self.volume_changed.emit()
+
+    def set_held(self, held: bool, silent: bool = False) -> None:
+        """While held, the user can neither pause nor move the cursor: only :meth:`play` and :meth:`pause`
+        called by the recording act. ``silent`` mutes the montage without changing the volume button."""
+        self._held = held
+        self._silent = held and silent
+        if held:
+            self.started_at = None
+
+    def set_range(self, start: float | None, end: float = 0.0) -> None:
+        """Only play between two times (None: the whole montage). The cursor can still be moved anywhere."""
+        self._range = None if start is None else (start, end)
+
+    def _played_part(self) -> tuple[float, float]:
+        if self._range is None:
+            return 0.0, self.duration
+        start, end = self._range
+        return start, min(end, self.duration) - 0.5 / self.fps  # stops on the last picture of the part
 
     def set_preview(self, project) -> None:
         """Play a temporary version of the project (None goes back to the real project).
@@ -239,8 +279,9 @@ class Player(QObject):
 
     def _tick(self) -> None:
         position = self._position_start + time.perf_counter() - self._clock_start
-        if position >= self.duration:
-            self._position = self.duration
+        _, end = self._played_part()
+        if position >= end:
+            self._position = end
             self.pause()
         else:
             self._position = position
@@ -272,7 +313,7 @@ class Player(QObject):
         project = self._current
         start = self._audio_sample
         self._audio_sample += frames
-        if project is None or self._muted:
+        if project is None or self._muted or self._silent:
             outdata.fill(0)
             return
         try:
@@ -290,15 +331,20 @@ class Player(QObject):
     def _use_current(self) -> None:
         self._current = self._preview or self._snapshot
         self._worker.set_project(self._current)
-        if self._current is not None and any(audio_effects(clip) for _, clip in self._current.iter_clips()):
-            # Audio effects are computed in the background; until then the clip plays without them.
-            threading.Thread(target=self._controller.audio_effects.prepare, args=(self._current,),
-                             daemon=True).start()
+        if self._current is not None and any(
+                track.kind == AUDIO and is_processed(clip) for track, clip in self._current.iter_clips()):
+            threading.Thread(target=self._prepare_sounds, args=(self._current,), daemon=True).start()
         if self._position > self.duration:
-            self.seek(self.duration)
+            self._go_to(self.duration)
         else:
             self._worker.request(self._position)
         self.duration_changed.emit()
+
+    def _prepare_sounds(self, project) -> None:
+        """Compute the audio effects in the background; until then the clips play without them."""
+        with self._preparing:
+            if project is self._current:  # otherwise a setting has changed again in the meantime
+                self._controller.audio_effects.prepare(project)
 
     def _on_project_opened(self) -> None:
         self.pause()
@@ -308,6 +354,8 @@ class Player(QObject):
     def _on_project_closed(self) -> None:
         self.pause()
         self._snapshot = self._preview = self._current = None
+        self._range = None
+        self._held = self._silent = False
         self._worker.set_project(None)
         self._position = 0.0
         self.duration_changed.emit()

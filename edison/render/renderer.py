@@ -17,8 +17,8 @@ from edison.media.audio import AudioStore
 from edison.media.image import load_image
 from edison.media.video_decoder import VideoDecoder
 from edison.effects import get_effect
-from edison.model.project import AUDIO, EFFECT, IMAGE, TEXT, VIDEO, Clip, Media, Project
-from edison.render.audio_effects import AudioEffectCache, audio_effects
+from edison.model.project import AUDIO, BLACK, EFFECT, IMAGE, TEXT, VIDEO, Clip, Media, Project
+from edison.render.audio_effects import AudioEffectCache, is_processed
 from edison.render.text import text_picture, text_size
 from edison.utils import fit_size
 
@@ -31,12 +31,16 @@ class MediaSources:
     MAX_RESIZED_IMAGES = 16  # sizes kept per thread (a picture being resized asks for many sizes)
 
     def __init__(self):
-        self._decoders: dict[str, VideoDecoder | None] = {}
+        self._decoders: dict[tuple[str, bool], VideoDecoder | None] = {}
         self._originals: dict[str, np.ndarray | None] = {}  # media id -> image at its own size
         self._resized: OrderedDict = OrderedDict()  # (media id, width, height) -> resized image
 
-    def picture(self, media: Media, time: float, width: int, height: int) -> np.ndarray | None:
+    def picture(self, media: Media, time: float, width: int, height: int,
+                second_reader: bool = False) -> np.ndarray | None:
         """Return the picture of a video at ``time`` (time in the file) or of an image.
+
+        ``second_reader`` reads the file separately: during a transition between two parts of the
+        same file, a single decoder would jump from one to the other at each picture.
 
         Returns
         -------
@@ -45,7 +49,7 @@ class MediaSources:
         """
         if media.kind == IMAGE:
             return self._image(media, width, height)
-        decoder = self.decoder(media)
+        decoder = self.decoder(media, second_reader)
         return decoder.frame_at(time, width, height) if decoder else None
 
     def _image(self, media: Media, width: int, height: int) -> np.ndarray | None:
@@ -69,17 +73,18 @@ class MediaSources:
         self._resized.move_to_end(key)
         return self._resized[key]
 
-    def decoder(self, media: Media) -> VideoDecoder | None:
+    def decoder(self, media: Media, second_reader: bool = False) -> VideoDecoder | None:
         """Return the decoder of a media, opened on first use (None if the file is unreadable)."""
-        if media.id not in self._decoders:
+        key = (media.id, second_reader)
+        if key not in self._decoders:
             decoder = None
             if os.path.exists(media.path):
                 try:
                     decoder = VideoDecoder(media.path)
                 except Exception:  # an unreadable file must not stop the rendering
                     logger.exception("Cannot open %s", media.path)
-            self._decoders[media.id] = decoder
-        return self._decoders[media.id]
+            self._decoders[key] = decoder
+        return self._decoders[key]
 
     def close(self) -> None:
         """Close every decoder."""
@@ -102,7 +107,7 @@ def visible_layers(project: Project, time: float) -> list[tuple[Clip, Media | No
     The texts are in front of the videos; their media is None.
     """
     layers = []
-    for track in project.tracks_of(TEXT) + project.tracks_of(VIDEO):  # the top-most track is in front
+    for track in project.active_tracks(TEXT) + project.active_tracks(VIDEO):  # the top-most track is in front
         clip = track.clip_at(time)
         media = project.get_media(clip.media_id) if clip else None
         if media is not None or (clip is not None and clip.text is not None):
@@ -160,21 +165,63 @@ def render_frame(project: Project, time: float, width: int, height: int, sources
     """
     frame = np.zeros((height, width, 3), dtype=np.uint8)
     for clip, media in reversed(visible_layers(project, time)):  # from the back to the front
-        left, top, picture_width, picture_height = layer_geometry(media, clip, width, height)
-        if clip.text is not None:
-            picture = text_picture(clip.text, picture_width, picture_height)
-        else:
-            picture = sources.picture(media, clip.in_point + time - clip.start, picture_width, picture_height)
-        if picture is not None:
-            picture = apply_video_effects(picture, clip, time)
-            if clip.rotation:
-                picture, left, top = _rotate(picture, left, top, clip.rotation, width, height)
-            _paste(frame, picture, left, top)
-    for track in project.tracks_of(EFFECT):
+        before = _clip_before(project, clip, time)
+        if before is None:
+            _draw_clip(frame, clip, media, time, sources)
+            continue
+        before_media = project.get_media(before.media_id)
+        same_file = before_media is not None and before_media is media
+        progress = (time - clip.start) / clip.transition_duration
+        if clip.transition == BLACK:
+            if progress < 0.5:
+                _draw_clip(frame, before, before_media, time, sources, same_file, light=1 - 2 * progress)
+            else:
+                _draw_clip(frame, clip, media, time, sources, light=2 * progress - 1)
+        else:  # the two whole pictures are mixed: the clips may have different sizes and places
+            mixed = frame.copy()
+            _draw_clip(mixed, before, before_media, time, sources, same_file)
+            _draw_clip(frame, clip, media, time, sources)
+            cv2.addWeighted(mixed, 1 - progress, frame, progress, 0, dst=frame)
+    for track in project.active_tracks(EFFECT):
         block = track.clip_at(time)
         if block is not None:
             frame = apply_video_effects(frame, block, time)
     return frame
+
+
+def _clip_before(project: Project, clip: Clip, time: float) -> Clip | None:
+    """Return the clip still visible at ``time`` because it fades into ``clip``."""
+    if not clip.transition or time >= clip.start + clip.transition_duration:
+        return None
+    return project.find_clip(clip.id)[0].transition_into(clip)
+
+
+def _draw_clip(frame: np.ndarray, clip: Clip, media: Media | None, time: float, sources: MediaSources,
+               second_reader: bool = False, light: float = 1.0) -> None:
+    """Draw one clip on ``frame``, with its effects, its place and its rotation.
+
+    ``light`` darkens it (0: black). After its end, a video goes on, then stays on its last picture.
+    """
+    if clip.text is None and media is None:
+        return  # media removed from the project
+    height, width = frame.shape[:2]
+    left, top, picture_width, picture_height = layer_geometry(media, clip, width, height)
+    if clip.text is not None:
+        picture = text_picture(clip.text, picture_width, picture_height)
+    else:
+        source_time = clip.source_time(time)
+        if time >= clip.end and media.kind == VIDEO:
+            source_time = min(source_time, max(clip.in_point, media.duration - 1.5 / (media.fps or 30)))
+        picture = sources.picture(media, source_time, picture_width, picture_height, second_reader)
+    if picture is None:
+        return
+    picture = apply_video_effects(picture, clip, time)
+    if light < 1:
+        colors = cv2.convertScaleAbs(np.ascontiguousarray(picture[..., :3]), alpha=max(light, 0.0))
+        picture = colors if picture.shape[2] == 3 else np.dstack([colors, picture[..., 3]])
+    if clip.rotation:
+        picture, left, top = _rotate(picture, left, top, clip.rotation, width, height)
+    _paste(frame, picture, left, top)
 
 
 def _rotate(picture: np.ndarray, left: int, top: int, angle: float, width: int,
@@ -242,7 +289,8 @@ def apply_video_effects(picture: np.ndarray, clip: Clip, time: float) -> np.ndar
         plugin = get_effect(effect.type)
         if plugin is None or plugin.kind != VIDEO:
             continue
-        values, local_time = plugin.values(effect.params), time - clip.start
+        local_time = time - clip.start
+        values = plugin.values(effect.params_at(clip.source_time(time)))
         try:
             colors = plugin.apply(colors, local_time, values, clip.duration)
             if alpha is not None and plugin.moves_pixels:
@@ -268,10 +316,11 @@ def mix_audio(project: Project, start: int, count: int, store: AudioStore,
     store : AudioStore
         Decoded audio of the media.
     effects : AudioEffectCache, optional
-        Processed sound of the clips with audio effects.
+        Processed sound of the clips with audio effects or another speed.
     compute : bool
         Compute the processed sound when missing (export). During playback, a clip
-        whose processing is not finished yet is played without its effects.
+        whose processing is not finished yet is played without its effects (or is silent if its
+        speed is changed).
 
     Returns
     -------
@@ -280,25 +329,43 @@ def mix_audio(project: Project, start: int, count: int, store: AudioStore,
     """
     output = np.zeros((count, CHANNELS), dtype=np.float32)
     stop = start + count
-    for track in project.tracks_of(AUDIO):
+    for track in project.active_tracks(AUDIO):
         for clip in track.clips:
+            if clip.start * SAMPLE_RATE >= stop:
+                break  # the clips are sorted
+            following = track.transition_after(clip)
+            tail = following.transition_duration if following else 0.0  # heard after its end
             clip_start = int(round(clip.start * SAMPLE_RATE))
-            clip_stop = clip_start + int(round(clip.duration * SAMPLE_RATE))
+            clip_stop = clip_start + int(round((clip.duration + tail) * SAMPLE_RATE))
             first, last = max(start, clip_start), min(stop, clip_stop)
             samples = store.get(clip.media_id) if first < last else None
             if samples is None:
                 continue
             source_first = int(round(clip.in_point * SAMPLE_RATE)) + first - clip_start
-            processed = effects.get(clip, compute) if effects is not None and audio_effects(clip) else None
+            processed = effects.get(clip, compute, tail) if effects is not None and is_processed(clip) else None
+            if processed is None and clip.speed != 1:
+                continue  # silent until it is ready: at the wrong speed, it would not match the picture
             if processed is not None:  # the processed sound starts at the beginning of the clip
                 samples, source_first = processed, first - clip_start
             chunk = np.asarray(samples[source_first:source_first + last - first])
             if len(chunk) == 0:
                 continue
-            gain = gain_envelope(clip, (np.arange(len(chunk)) + first - clip_start) / SAMPLE_RATE)
+            positions = (np.arange(len(chunk)) + first - clip_start) / SAMPLE_RATE
+            gain = gain_envelope(clip, positions)
+            if following is not None:
+                gain *= _transition_gain(following.transition, 1 - (positions - clip.duration) / tail)
+            if track.transition_into(clip) is not None:
+                gain *= _transition_gain(clip.transition, positions / clip.transition_duration)
             output[first - start:first - start + len(chunk)] += chunk * gain[:, None]
     np.clip(output, -1.0, 1.0, out=output)
     return output
+
+
+def _transition_gain(kind: str, progress: np.ndarray) -> np.ndarray:
+    """Volume of a clip which arrives, from 0 to 1 (a clip which leaves is the same, reversed)."""
+    if kind == BLACK:
+        progress = 2 * progress - 1  # the first one is silent before the second one starts
+    return np.clip(progress, 0.0, 1.0).astype(np.float32)
 
 
 def gain_envelope(clip: Clip, positions: np.ndarray) -> np.ndarray:
