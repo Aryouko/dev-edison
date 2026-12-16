@@ -20,6 +20,8 @@ except OSError:  # PortAudio missing
 
 logger = logging.getLogger(__name__)
 
+SOUND_SERVERS = {"pipewire", "pulse"}  # devices through which Linux shares the microphone between applications
+
 
 class RecordingError(Exception):
     """The microphone cannot be used, with a message for the user."""
@@ -32,8 +34,13 @@ def input_devices() -> list[tuple[int | None, str]]:
     try:
         default = sounddevice.query_devices(kind="input")
         devices = sounddevice.query_devices()
+        system = sounddevice.query_hostapis(default["hostapi"])["name"]
     except (sounddevice.PortAudioError, ValueError):
         return []
+    if system == "ALSA" and any(device["name"] in SOUND_SERVERS for device in devices):
+        # The other names are the same microphone again: through the server, or directly, which fails
+        # because the server already uses it. The microphone is chosen in the settings of the system.
+        return [(None, "Micro par défaut du système")]
     # Windows lists each device once per audio system: only keep the default one
     return [(None, "Micro par défaut")] + [
         (index, device["name"]) for index, device in enumerate(devices)

@@ -60,6 +60,10 @@ class FakeSoundDevice:
                {"name": "Occupé", "max_input_channels": 1, "hostapi": 0, "default_samplerate": 48000.0},
                {"name": "Interne (autre système)", "max_input_channels": 2, "hostapi": 1, "default_samplerate": 48000.0}]
 
+    @staticmethod
+    def query_hostapis(index):
+        return {"name": ("ALSA", "Autre")[index]}
+
     @classmethod
     def query_devices(cls, device=None, kind=None):
         if kind is None:
@@ -107,6 +111,12 @@ def test_devices_are_listed_once(microphone, monkeypatch):
     assert recorder.input_devices() == [(None, "Micro par défaut"), (2, "Micro USB"), (3, "Occupé")]
     monkeypatch.setattr(FakeSoundDevice, "devices", [])
     assert recorder.input_devices() == []
+
+
+def test_linux_sound_server_gives_a_single_microphone(microphone, monkeypatch):
+    server = {"name": "pipewire", "max_input_channels": 64, "hostapi": 0, "default_samplerate": 44100.0}
+    monkeypatch.setattr(FakeSoundDevice, "devices", FakeSoundDevice.devices + [server])
+    assert recorder.input_devices() == [(None, "Micro par défaut du système")]
 
 
 def test_recorder_writes_every_sample(microphone, tmp_path):
