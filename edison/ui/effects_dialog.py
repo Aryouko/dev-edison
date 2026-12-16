@@ -15,7 +15,7 @@ from edison.ui.widgets import ComboBox, Slider
 PREVIEW_DELAY_MS = 40  # groups the changes made while a slider is dragged
 
 
-class _ParamEditor(QWidget):
+class ParamEditor(QWidget):
     """Control generated from a :class:`Param` declaration: a slider or a list of choices."""
 
     changed = Signal()
@@ -94,7 +94,7 @@ class EffectsDialog(QDialog):
         self._commit = commit
         self._initial_values = dict(values or {})
         self._initial_type = effect_type
-        self._editors: dict[str, _ParamEditor] = {}
+        self._editors: dict[str, ParamEditor] = {}
         self._was_playing = player.playing
         self._preview_timer = QTimer(self, singleShot=True, interval=PREVIEW_DELAY_MS)
         self._preview_timer.timeout.connect(self._update_preview)
@@ -207,7 +207,7 @@ class EffectsDialog(QDialog):
         self._editors = {}
         values = effect.values(self._initial_values if effect_type == self._initial_type else {})
         for param in effect.params:
-            editor = _ParamEditor(param, values[param.name])
+            editor = ParamEditor(param, values[param.name])
             editor.changed.connect(self._preview_timer.start)
             self._form.addRow(param.label, editor)
             self._editors[param.name] = editor
