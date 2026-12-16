@@ -22,6 +22,11 @@ TEXT = "text"  # kind of the tracks holding texts
 EFFECT = "effect"  # kind of the tracks holding effect blocks (applied to the whole picture)
 
 
+CROSSFADE = "crossfade"  # transitions: the clip before fades into this one...
+BLACK = "black"  # ... or goes to black first
+JOIN_TOLERANCE = 1e-3  # seconds; closer clips are touching
+
+
 class ProjectFileError(Exception):
     """Raised when a project file cannot be read."""
 
@@ -121,9 +126,10 @@ def value_at(points: list, time: float) -> float:
     return points[-1][1]
 
 
-def shifted_keyframes(keyframes: dict, offset: float) -> dict:
-    """Copy of keyframes with ``offset`` added to their times, sorted (parameters without keyframe are removed)."""
-    return {name: sorted((float(time) + offset, float(value)) for time, value in points)
+def shifted_keyframes(keyframes: dict, offset: float, factor: float = 1.0) -> dict:
+    """Copy of keyframes whose times become ``time * factor + offset``, sorted (parameters without keyframe
+    are removed)."""
+    return {name: sorted((float(time) * factor + offset, float(value)) for time, value in points)
             for name, points in keyframes.items() if points}
 
 
@@ -171,7 +177,9 @@ class Clip:
     in_point : float
         Position in the source media where the clip begins, in seconds.
     duration : float
-        Length of the clip, in seconds.
+        Length of the clip on the timeline, in seconds.
+    speed : float
+        Playback speed: 2.0 reads two seconds of the media per second of the timeline.
     volume : float
         Gain applied to the audio (1.0 = 100 %).
     fade_in, fade_out : float
@@ -191,6 +199,12 @@ class Clip:
         Angle of the picture around its centre, in degrees clockwise (-180 to 180).
     text : TextContent or None
         Text of a clip of a text track (such a clip has no media).
+    transition : str
+        Transition from the clip which touches the beginning of this one (``CROSSFADE``, ``BLACK``
+        or empty). It takes place at the beginning of this clip: no clip is moved, the one before
+        simply goes on during the transition.
+    transition_duration : float
+        Length of the transition, in seconds.
     """
 
     id: str
@@ -208,6 +222,9 @@ class Clip:
     scale: float = 1.0
     rotation: float = 0.0
     text: TextContent | None = None
+    speed: float = 1.0
+    transition: str = ""
+    transition_duration: float = 0.0
 
     @property
     def is_effect_block(self) -> bool:
@@ -222,7 +239,19 @@ class Clip:
     @property
     def source_end(self) -> float:
         """Position in the source media where the clip ends."""
-        return self.in_point + self.duration
+        return self.source_time(self.end)
+
+    def source_time(self, time: float) -> float:
+        """Position in the source media of a timeline position."""
+        return self.in_point + (time - self.start) * self.speed
+
+    def to_source(self, keyframes: dict) -> dict:
+        """Keyframes counted from the beginning of the clip on the timeline -> source times."""
+        return shifted_keyframes(keyframes, self.in_point, self.speed)
+
+    def from_source(self, keyframes: dict) -> dict:
+        """Inverse of :meth:`to_source`."""
+        return shifted_keyframes(keyframes, -self.in_point / self.speed, 1 / self.speed)
 
     def contains(self, time: float) -> bool:
         """Return True if the clip is visible/audible at ``time``."""
@@ -243,12 +272,15 @@ class Track:
         Name displayed in the track header.
     clips : list of Clip
         Clips sorted by start time, never overlapping.
+    hidden : bool
+        True if the track is neither seen nor heard (preview and export).
     """
 
     id: str
     kind: str
     name: str
     clips: list[Clip] = field(default_factory=list)
+    hidden: bool = False
 
     @property
     def end(self) -> float:
@@ -258,6 +290,21 @@ class Track:
     def sort(self) -> None:
         """Sort clips by start time."""
         self.clips.sort(key=lambda clip: clip.start)
+
+    def transition_into(self, clip: Clip) -> Clip | None:
+        """Return the clip which fades into ``clip``, or None without transition."""
+        if not clip.transition or clip.transition_duration <= 0:
+            return None
+        return self.touching_before(clip)
+
+    def touching_before(self, clip: Clip) -> Clip | None:
+        """Return the clip which ends where ``clip`` begins, if any."""
+        return next((c for c in self.clips if c is not clip and abs(c.end - clip.start) < JOIN_TOLERANCE), None)
+
+    def transition_after(self, clip: Clip) -> Clip | None:
+        """Return the clip into which ``clip`` fades, if any: ``clip`` goes on during this transition."""
+        return next((c for c in self.clips if c is not clip and c.transition and c.transition_duration > 0
+                     and abs(clip.end - c.start) < JOIN_TOLERANCE), None)
 
     def clip_at(self, time: float) -> Clip | None:
         """Return the clip playing at ``time``, if any."""
@@ -313,6 +360,10 @@ class Project:
         """Return the tracks of a kind, in display order."""
         return [track for track in self.tracks if track.kind == kind]
 
+    def active_tracks(self, kind: str) -> list[Track]:
+        """Return the tracks of a kind which are seen or heard, in display order."""
+        return [track for track in self.tracks_of(kind) if not track.hidden]
+
     def iter_clips(self):
         """Yield ``(track, clip)`` for every clip of the timeline."""
         for track in self.tracks:
@@ -338,7 +389,8 @@ class Project:
         """Return a copy of what an edit of the timeline can change (the tracks)."""
         return {
             "tracks": [
-                {"id": t.id, "kind": t.kind, "name": t.name, "clips": [asdict(c) for c in t.clips]}
+                {"id": t.id, "kind": t.kind, "name": t.name, "hidden": t.hidden,
+                 "clips": [asdict(c) for c in t.clips]}
                 for t in self.tracks
             ],
         }
@@ -346,7 +398,8 @@ class Project:
     def restore_timeline_state(self, state: dict) -> None:
         """Restore a state returned by :meth:`timeline_state`."""
         self.tracks = [
-            Track(t["id"], t["kind"], t["name"], [_clip_from_dict(c) for c in t["clips"]]) for t in state["tracks"]
+            Track(t["id"], t["kind"], t["name"], [_clip_from_dict(c) for c in t["clips"]], t.get("hidden", False))
+            for t in state["tracks"]
         ]
 
     def to_dict(self) -> dict:

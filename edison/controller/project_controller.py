@@ -14,23 +14,24 @@ from datetime import datetime
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QBuffer, QIODevice, QObject, QRunnable, QThreadPool, Signal
+from PySide6.QtCore import QBuffer, QIODevice, QObject, QRunnable, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QImage, QUndoCommand, QUndoStack
 
 from edison.config import WAVEFORM_RATE
-from edison.controller.recent import add_recent_project, unique_project_path
+from edison.controller.recent import add_recent_project, backup_path, find_backup, remove_backup, unique_project_path
 from edison.media.audio import AudioStore, waveform_peaks
 from edison.media.probe import UnsupportedMediaError, is_supported, probe_media, video_thumbnail
 from edison.media.storyboard import Storyboard, build_storyboard
 from edison.model import editing
 from edison.model.editing import EditError
-from edison.model.project import IMAGE, TEXT, VIDEO, Media, Project, TextContent, load_project, save_project
+from edison.model.project import AUDIO, IMAGE, TEXT, VIDEO, Media, Project, TextContent, load_project, save_project
 from edison.render.audio_effects import AudioEffectCache
 from edison.render.renderer import MediaSources, render_frame
 from edison.utils import fit_size
 
 logger = logging.getLogger(__name__)
 
+BACKUP_INTERVAL_MS = 60_000
 THUMBNAIL_BINS = 120  # waveform drawn on the library tile of an audio file
 
 
@@ -179,6 +180,9 @@ class ProjectController(QObject):
         self._readings: dict[_ImportTask, object] = {}  # recordings being read, and what to call then
         self._generation = 0  # results of imports started for a previous project are ignored
         self._errors: list[tuple[str, str]] = []
+        self._backup_timer = QTimer(self, interval=BACKUP_INTERVAL_MS)
+        self._backup_timer.timeout.connect(self.back_up)
+        self._backup_timer.start()
 
     # ================================================================ state
     @property
@@ -201,17 +205,19 @@ class ProjectController(QObject):
         self._open(Project.create(name.strip()), unique_project_path(name))
         self.save()
 
-    def open_project(self, path: str | Path) -> None:
-        """Open a ``.edison`` file.
+    def open_project(self, path: str | Path, recover: bool = False) -> None:
+        """Open a ``.edison`` file; with ``recover``, its content is the one of its automatic backup.
 
         Raises
         ------
         ProjectFileError
             If the file is not a valid project.
         """
-        project = load_project(path)
+        project = load_project(find_backup(path) or path if recover else path)
         self._open(project, Path(path))
-        self.last_saved = datetime.fromtimestamp(Path(path).stat().st_mtime)
+        if Path(path).exists():
+            self.last_saved = datetime.fromtimestamp(Path(path).stat().st_mtime)
+        self._extra_dirty = recover  # the recovered changes are not in the file of the project yet
         self.dirty_changed.emit()
         missing = [media.name for media in project.media if media.id in self.missing]
         if missing:
@@ -235,6 +241,7 @@ class ProjectController(QObject):
         """Close the current project (without saving)."""
         if self.project is None:
             return
+        remove_backup(self.path)  # closed normally: nothing to recover
         self._generation += 1
         self.project = self.path = self.last_saved = None
         self.undo_stack.clear()
@@ -261,12 +268,21 @@ class ProjectController(QObject):
         """
         target = Path(path) if path else self.path
         save_project(self.project, target, thumbnail=self._thumbnail())
+        remove_backup(self.path)
         self.path = target
         self.last_saved = datetime.now()
         self._extra_dirty = False
         self.undo_stack.setClean()
         add_recent_project(target)
         self.dirty_changed.emit()
+
+    def back_up(self) -> None:
+        """Write the unsaved changes to a backup, without touching the file of the project."""
+        if self.is_dirty:
+            try:
+                save_project(self.project, backup_path(self.path))
+            except OSError:  # tried again at the next interval
+                logger.warning("Automatic backup failed", exc_info=True)
 
     def rename(self, name: str) -> None:
         """Rename the project."""
@@ -445,6 +461,7 @@ class ProjectController(QObject):
         before = self.project.timeline_state()
         try:
             result = operation(self.project, *args)
+            editing.tidy_transitions(self.project)
         except EditError as error:
             self.message.emit(str(error))
             return None
@@ -528,6 +545,15 @@ class ProjectController(QObject):
         if self.project.find_clip(right_id) is None:
             self.select_clips([left_id])
 
+    def junction_clip(self):
+        """Return the clip on the right of the selected junction, or None."""
+        found = self.project.find_clip(self.selected_junction[2]) if self.project and self.selected_junction else None
+        return found[1] if found else None
+
+    def set_transition(self, clip_id: str, kind: str, duration: float = 0.0) -> None:
+        """Choose the transition at the beginning of a clip (``kind`` empty: none)."""
+        self._edit("Transition" if kind else "Retirer la transition", editing.set_transition, clip_id, kind, duration)
+
     def unlink_clip(self, clip_id: str) -> None:
         """Separate the audio and the video of a clip."""
         self._edit("Séparer l'audio et la vidéo", editing.unlink_clips, clip_id)
@@ -542,6 +568,10 @@ class ProjectController(QObject):
     def set_volume(self, clip_ids, volume: float) -> None:
         """Change the volume of clips."""
         self._edit("Volume", editing.set_volume, set(clip_ids), volume)
+
+    def set_speed(self, clip_ids, speed: float) -> None:
+        """Change the speed of clips."""
+        self._edit("Vitesse", editing.set_speed, set(clip_ids), speed)
 
     def set_transform(self, clip_id: str, position_x: float, position_y: float, scale: float,
                       rotation: float | None = None) -> None:
@@ -594,6 +624,13 @@ class ProjectController(QObject):
     def add_track(self, kind: str) -> None:
         """Add an empty track."""
         self._edit("Ajouter une piste", editing.add_track, kind)
+
+    def toggle_track(self, track_id: str) -> None:
+        """Hide or mute a track, or show it again."""
+        track = self.project.get_track(track_id) if self.project else None
+        if track is not None:
+            names = ("Couper le son", "Remettre le son") if track.kind == AUDIO else ("Masquer", "Afficher")
+            self._edit(f"{names[track.hidden]} ({track.name})", editing.toggle_track, track_id)
 
     def remove_track(self, track_id: str) -> None:
         """Remove an empty track."""

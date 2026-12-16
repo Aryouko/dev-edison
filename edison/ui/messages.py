@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLa
 
 from edison.config import ASSETS_DIR
 
-SAVE, DISCARD, CANCEL = "save", "discard", "cancel"
+SAVE, DISCARD, CANCEL, RECOVER = "save", "discard", "cancel", "recover"
 _MASCOT_SIZE = 104
 _TEXT_WIDTH = 340
 _MAX_LISTED = 8
@@ -130,6 +130,14 @@ def ask_save(parent, project_name: str) -> str:
     return _ask(parent, "Enregistrer avant de quitter le projet ?",
                 f"« {project_name} » contient des modifications non enregistrées. Sans enregistrement, "
                 "elles seront perdues.", buttons, SAVE, CANCEL, "laptop")
+
+
+def ask_recovery(parent, project_name: str) -> str:
+    """Ask what to do with changes found in an automatic backup. Returns RECOVER, DISCARD or CANCEL."""
+    buttons = [(DISCARD, "Ignorer", "Danger"), (CANCEL, "Annuler", ""), (RECOVER, "Récupérer", "Primary")]
+    return _ask(parent, "Récupérer votre travail ?",
+                f"Edison s'est arrêté avant l'enregistrement de « {project_name} ». Une copie de secours contient "
+                "vos dernières modifications.", buttons, RECOVER, CANCEL, "laptop")
 
 
 def bullet_list(lines: list[str]) -> str:

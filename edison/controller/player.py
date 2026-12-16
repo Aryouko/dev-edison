@@ -20,7 +20,8 @@ from PySide6.QtCore import QObject, QThread, QTimer, Signal
 from PySide6.QtGui import QImage
 
 from edison.config import CHANNELS, SAMPLE_RATE
-from edison.render.audio_effects import audio_effects
+from edison.model.project import AUDIO
+from edison.render.audio_effects import is_processed
 from edison.render.renderer import MediaSources, mix_audio, preview_size, render_frame
 
 try:
@@ -121,6 +122,7 @@ class Player(QObject):
         self._position_start = 0.0
         self._audio_sample = 0
         self._stream = None
+        self._preparing = threading.Lock()
         self._timer = QTimer(self)
         self._timer.setInterval(15)
         self._timer.timeout.connect(self._tick)
@@ -329,15 +331,20 @@ class Player(QObject):
     def _use_current(self) -> None:
         self._current = self._preview or self._snapshot
         self._worker.set_project(self._current)
-        if self._current is not None and any(audio_effects(clip) for _, clip in self._current.iter_clips()):
-            # Audio effects are computed in the background; until then the clip plays without them.
-            threading.Thread(target=self._controller.audio_effects.prepare, args=(self._current,),
-                             daemon=True).start()
+        if self._current is not None and any(
+                track.kind == AUDIO and is_processed(clip) for track, clip in self._current.iter_clips()):
+            threading.Thread(target=self._prepare_sounds, args=(self._current,), daemon=True).start()
         if self._position > self.duration:
             self._go_to(self.duration)
         else:
             self._worker.request(self._position)
         self.duration_changed.emit()
+
+    def _prepare_sounds(self, project) -> None:
+        """Compute the audio effects in the background; until then the clips play without them."""
+        with self._preparing:
+            if project is self._current:  # otherwise a setting has changed again in the meantime
+                self._controller.audio_effects.prepare(project)
 
     def _on_project_opened(self) -> None:
         self.pause()
