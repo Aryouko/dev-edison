@@ -231,3 +231,27 @@ def test_picture_is_rotated_with_the_mouse(qtbot, window):
     assert view._handle_at(clip(), frame, frame.topRight() - QPointF(2, -2)) != "scale"  # its place before the rotation
     qtbot.mouseDClick(view, Qt.MouseButton.LeftButton, pos=frame.center().toPoint())
     assert (clip().rotation, clip().scale) == (0, 1)
+
+
+# --------------------------------------------------------------------- undo
+def _import(qtbot, controller, name):
+    count = len(controller.project.media)
+    controller.import_files([str(ASSETS / name)])
+    qtbot.waitUntil(lambda: len(controller.project.media) == count + 1 and controller.pending_imports == 0,
+                    timeout=10000)
+    return controller.project.media[-1]
+
+
+def test_undo_keeps_the_size_given_by_the_first_video(qtbot, window):
+    """Regression: undoing an edit made before the import of the first video gave back the default size."""
+    controller = window.controller
+    controller.create_project("Format")
+    image = _import(qtbot, controller, "image.png")
+    controller.add_media_clip(image.id, 0.0)
+    _import(qtbot, controller, "sample.mp4")
+    project = controller.project
+    assert (project.width, project.height, project.fps) == (320, 180, 25)
+    controller.undo_stack.undo()
+    assert (project.width, project.height, project.fps) == (320, 180, 25)
+    controller.undo_stack.redo()
+    assert (project.width, project.height, project.fps) == (320, 180, 25)
