@@ -20,7 +20,8 @@ from edison.config import ASSETS_DIR, WAVEFORM_RATE
 from edison.effects import get_effect
 from edison.effects.audio import FADE
 from edison.model import editing
-from edison.model.project import AUDIO, EFFECT, IMAGE, TEXT, VIDEO, Clip, EffectInstance, Media, Track
+from edison.model.project import (AUDIO, EFFECT, IMAGE, TEXT, VIDEO, Clip, EffectInstance, Media, Track,
+                                  shifted_keyframes)
 from edison.render.renderer import gain_envelope
 from edison.ui import icons, theme
 from edison.ui.dialogs import VolumeDialog
@@ -520,6 +521,7 @@ class TimelineWidget(QWidget):
         elif kind == VIDEO and media is not None and not missing:
             self._paint_film(painter, body, media, clip.in_point if in_point is None else in_point, color)
         self._paint_fades(painter, body, clip)
+        self._paint_effect_keyframes(painter, body, clip, clip.in_point if in_point is None else in_point)
         # Texts
         font = QFont(painter.font())
         font.setPointSizeF(8.5)
@@ -619,6 +621,16 @@ class TimelineWidget(QWidget):
             x = body.left() + (time - in_point) * self._zoom
             painter.drawPolygon(QPolygonF([QPointF(x, y - 4), QPointF(x + 4, y), QPointF(x, y + 4),
                                            QPointF(x - 4, y)]))
+
+    def _paint_effect_keyframes(self, painter: QPainter, body: QRectF, clip: Clip, in_point: float) -> None:
+        """White diamonds on the keyframes of the effects (above the yellow ones, those of the file)."""
+        times = {time for effect in clip.effects for points in effect.keyframes.values() for time, _ in points}
+        painter.setPen(QPen(QColor(theme.INK), 1))
+        painter.setBrush(QColor(theme.CREAM))
+        y = body.bottom() - 17
+        for time in times:
+            x = body.left() + (time - in_point) * self._zoom
+            painter.drawPolygon(QPolygonF([QPointF(x, y - 5), QPointF(x + 5, y), QPointF(x, y + 5), QPointF(x - 5, y)]))
 
     def _paint_waveform(self, painter: QPainter, body: QRectF, clip: Clip, in_point: float) -> None:
         """Draw the loudness of the sound along the clip (with its volume and fades)."""
@@ -915,11 +927,13 @@ class TimelinePanel(QWidget):
         if effect_type == FADE:
             values = {"fade_in": clips[0].fade_in, "fade_out": clips[0].fade_out}
         self._show_playhead_in(clips)
+        shown = next(clip for clip in clips if clip.contains(self._player.position))
         EffectsDialog.run(
             self, self._player, self._controller.project, kind, self._subject(clips),
-            preview=lambda project, effect, params: editing.add_effect(project, clip_ids, effect, params),
-            commit=lambda effect, params: self._controller.add_effect(clip_ids, effect, params),
-            effect_type=effect_type, values=values)
+            preview=lambda project, effect, params, keyframes: editing.add_effect(project, clip_ids, effect, params,
+                                                                                  keyframes),
+            commit=lambda effect, params, keyframes: self._controller.add_effect(clip_ids, effect, params, keyframes),
+            span=(shown.start, shown.duration), effect_type=effect_type, values=values)
 
     def _add_effect_block(self, start: float) -> None:
         subject = (f"Ajouté sur la piste d'effets à {format_time(start)}, pour "
@@ -928,8 +942,10 @@ class TimelinePanel(QWidget):
         self._player.seek(start)
         EffectsDialog.run(
             self, self._player, self._controller.project, VIDEO, subject,
-            preview=lambda project, effect, params: editing.add_effect_block(project, start, effect, params),
-            commit=lambda effect, params: self._controller.add_effect_block(start, effect, params))
+            preview=lambda project, effect, params, keyframes: editing.add_effect_block(project, start, effect, params,
+                                                                                        keyframes),
+            commit=lambda effect, params, keyframes: self._controller.add_effect_block(start, effect, params, keyframes),
+            span=(start, editing.DEFAULT_EFFECT_BLOCK_DURATION))
 
     def _edit_effect(self, clip: Clip, effect: EffectInstance) -> None:
         plugin = get_effect(effect.type)
@@ -941,9 +957,12 @@ class TimelinePanel(QWidget):
         clip_id, effect_id = clip.id, effect.id
         EffectsDialog.run(
             self, self._player, self._controller.project, plugin.kind, subject,
-            preview=lambda project, _effect, params: editing.update_effect(project, clip_id, effect_id, params),
-            commit=lambda _effect, params: self._controller.update_effect(clip_id, effect_id, params),
-            effect_type=effect.type, values=effect.params, edit_mode=True)
+            preview=lambda project, _effect, params, keyframes: editing.update_effect(project, clip_id, effect_id,
+                                                                                      params, keyframes),
+            commit=lambda _effect, params, keyframes: self._controller.update_effect(clip_id, effect_id, params,
+                                                                                     keyframes),
+            span=(clip.start, clip.duration), effect_type=effect.type, values=effect.params,
+            keyframes=shifted_keyframes(effect.keyframes, -clip.in_point), edit_mode=True)
 
     def _on_clip_double_clicked(self, clip_id: str) -> None:
         found = self._controller.project.find_clip(clip_id)

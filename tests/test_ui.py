@@ -280,3 +280,76 @@ def test_undo_keeps_the_size_given_by_the_first_video(qtbot, window):
     assert (project.width, project.height, project.fps) == (320, 180, 25)
     controller.undo_stack.redo()
     assert (project.width, project.height, project.fps) == (320, 180, 25)
+
+
+def test_effect_is_animated_with_the_dialog(qtbot, window, monkeypatch):
+    from edison.ui.effects_dialog import EffectsDialog
+
+    controller, player, panel = window.controller, window.player, window.editor.timeline_panel
+    controller.create_project("Animation")
+    window._show_page(window.editor)
+    image = _import(qtbot, controller, "image.png")
+    controller.add_media_clip(image.id, 2.0)
+    clip_id = next(iter(controller.selected_clips))
+    controller.trim_clip(clip_id, "start", 1.0)  # the clip goes from 3 s to 7 s
+    monkeypatch.setattr(EffectsDialog, "exec", lambda dialog: script(dialog))
+
+    def script(dialog):
+        dialog._list.setCurrentRow([dialog._list.item(i).text() for i in range(dialog._list.count())].index("Flou"))
+        slider = dialog._editors["strength"]._slider
+        dialog._go_to(0.0)
+        slider.setValue(10)
+        assert dialog._keyframes == {}  # no diamond yet: a fixed value
+        dialog._diamonds["strength"].click()
+        dialog._go_to(2.0)
+        assert slider.value() == 10
+        slider.setValue(90)  # animated: records a keyframe at the cursor
+        assert dialog._keyframes["strength"] == [(0.0, 10), (pytest.approx(2.0), 90)]
+        dialog._go_to(1.0)
+        assert slider.value() == 50  # follows the animation
+        assert len(dialog._keyframes["strength"]) == 2
+        dialog._go_to_next(1)
+        assert player.position == pytest.approx(5.0)
+        dialog._go_to(3.0)
+        dialog._diamonds["strength"].click()
+        dialog._diamonds["strength"].click()  # added then removed
+        assert len(dialog._keyframes["strength"]) == 2
+        dialog._apply()
+
+    panel.open_effects()
+    effect = controller.project.find_clip(clip_id)[1].effects[0]
+    assert effect.keyframes == {"strength": [(1.0, 10.0), (pytest.approx(3.0), 90.0)]}  # times of the source
+
+    def script(dialog):
+        assert dialog._keyframes["strength"] == [(0.0, 10), (pytest.approx(2.0), 90)]
+        for time in (0.0, 2.0):
+            dialog._go_to(time)
+            dialog._diamonds["strength"].click()
+        assert dialog._keyframes == {}
+        dialog._apply()
+
+    clip = controller.project.find_clip(clip_id)[1]
+    panel._edit_effect(clip, clip.effects[0])
+    effect = controller.project.find_clip(clip_id)[1].effects[0]
+    assert effect.keyframes == {} and effect.params == {"strength": 90}
+    controller.undo_stack.undo()
+    assert controller.project.find_clip(clip_id)[1].effects[0].keyframes
+
+    def script(dialog):  # an effect without animated setting, and the audio effects, have no keyframe bar
+        dialog._list.setCurrentRow([dialog._list.item(i).text() for i in range(dialog._list.count())].index(
+            "Couleurs négatives"))
+        assert dialog._keyframe_panel.isHidden()
+        dialog.reject()
+
+    panel.open_effects()
+    controller.clear_selection()
+
+    def script(dialog):
+        dialog._show_effect("blur")
+        dialog._diamonds["strength"].click()
+        dialog._apply()
+
+    panel.open_effects()  # effect block
+    (block,) = controller.project.tracks_of("effect")[0].clips
+    assert list(block.effects[0].keyframes) == ["strength"]
+    window.editor.timeline_panel.timeline.grab()
