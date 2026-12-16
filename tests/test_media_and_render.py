@@ -11,6 +11,7 @@ import pytest
 from edison.config import SAMPLE_RATE
 from edison.media.ffmpeg import ffmpeg_exe
 from edison.media.probe import UnsupportedMediaError, probe_media
+from edison.media.storyboard import build_storyboard, keyframe_times
 from edison.media.video_decoder import VideoDecoder
 from edison.model import editing
 from edison.render.exporter import ExportError, ExportSettings, export_project
@@ -109,6 +110,23 @@ def test_rotated_video_is_displayed_upright(tmp_path, angle):
     finally:
         decoder.close()
     assert np.abs(picture.astype(int) - expected).mean() < 5
+
+
+# --------------------------------------------------------------- storyboard
+def test_keyframe_times_are_those_of_the_file(tmp_path):
+    path = tmp_path / "keyframes.mp4"
+    subprocess.run([ffmpeg_exe(), "-v", "error", "-i", str(ASSETS / "sample.mp4"), "-an", "-c:v", "libx264",
+                    "-force_key_frames", "0,0.6,1.2", "-sc_threshold", "0", str(path)], check=True)
+    assert keyframe_times(str(path)) == pytest.approx([0.0, 0.6, 1.2], abs=0.021)
+
+
+def test_storyboard_follows_the_video(video_media):
+    storyboard = build_storyboard(video_media)
+    assert len(storyboard.pictures) == 4  # 2 s, one picture every 0.5 s
+    assert storyboard.pictures[0].shape[0] == 96
+    assert not np.array_equal(storyboard.pictures[0], storyboard.pictures[-1])
+    assert [storyboard.index_at(t) for t in (-1, 0, 0.6, 99)] == [0, 0, 1, 3]
+    assert build_storyboard(video_media, is_cancelled=lambda: True) is None
 
 
 # ------------------------------------------------------------------- images
