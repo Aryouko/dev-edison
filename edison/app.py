@@ -4,6 +4,7 @@ import locale
 import logging
 import sys
 
+from PySide6.QtCore import QLibraryInfo, QTranslator
 from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import QApplication
 
@@ -21,6 +22,9 @@ def create_application(argv: list[str]) -> QApplication:
     # Qt has just applied the language of the system: in French, FFmpeg would expect "0,5" instead of "0.5"
     # in the options of its filters, and would refuse them.
     locale.setlocale(locale.LC_NUMERIC, "C")
+    translator = QTranslator(app)  # French texts for the windows of Qt itself (choice of a colour...)
+    if translator.load("qtbase_fr", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
+        app.installTranslator(translator)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(APP_NAME)
     app.setStyle("Fusion")

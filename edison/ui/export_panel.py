@@ -5,12 +5,12 @@ from pathlib import Path
 
 from PySide6.QtCore import QStandardPaths, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
-                               QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QProgressBar,
+                               QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from edison.render.exporter import (FORMATS, QUALITIES, SOURCE_OVERWRITE_MESSAGE, ExportCancelled, ExportError,
                                     ExportSettings, estimate_size, export_project, overwrites_source)
-from edison.ui import icons
+from edison.ui import icons, messages
 from edison.ui.widgets import ComboBox
 from edison.utils import format_size, format_time
 
@@ -220,20 +220,19 @@ class ExportPanel(QWidget):
         project = self._controller.project
         settings = self._settings()
         if project.duration <= 0:
-            QMessageBox.warning(self, "Export impossible", "La trame est vide : ajoutez au moins un clip.")
+            messages.warning(self, "Export impossible", "La trame est vide : ajoutez au moins un clip.")
             return
         if not settings.path:
-            QMessageBox.warning(self, "Export impossible", "Choisissez le nom et l'emplacement du fichier.")
+            messages.warning(self, "Export impossible", "Choisissez le nom et l'emplacement du fichier.")
             return
         settings.path = str(Path(settings.path).with_suffix(FORMATS[settings.format].extension))
         self._path.setText(settings.path)
         if overwrites_source(project, settings.path):
-            QMessageBox.warning(self, "Export impossible", SOURCE_OVERWRITE_MESSAGE)
+            messages.warning(self, "Export impossible", SOURCE_OVERWRITE_MESSAGE)
             return
         if Path(settings.path).exists():
-            answer = QMessageBox.question(self, "Fichier existant",
-                                          f"« {Path(settings.path).name} » existe déjà. Voulez-vous le remplacer ?")
-            if answer != QMessageBox.StandardButton.Yes:
+            if not messages.confirm(self, "Remplacer le fichier ?",
+                                    f"« {Path(settings.path).name} » existe déjà dans ce dossier.", "Remplacer"):
                 return
         self._worker = _ExportWorker(copy.deepcopy(project), settings, self._controller.audio_store,
                                      self._controller.audio_effects, self)
@@ -268,16 +267,11 @@ class ExportPanel(QWidget):
             self._remaining.setText(f"Temps restant estimé : {format_time(remaining, precise=False)}")
 
     def _on_succeeded(self, path: str) -> None:
-        box = QMessageBox(QMessageBox.Icon.Information, "Export terminé",
-                          f"La vidéo a été exportée :\n{path}", parent=self)
-        open_folder = box.addButton("Ouvrir le dossier", QMessageBox.ButtonRole.ActionRole)
-        box.addButton("OK", QMessageBox.ButtonRole.AcceptRole)
-        box.exec()
-        if box.clickedButton() is open_folder:
+        if messages.info(self, "Export terminé", f"La vidéo a été exportée :\n{path}", "Ouvrir le dossier"):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent)))
 
     def _on_failed(self, message: str) -> None:
-        QMessageBox.critical(self, "Échec de l'export", message)
+        messages.warning(self, "Échec de l'export", message)
 
     def _on_cancelled(self) -> None:
         self._remaining.setText("Export annulé.")
