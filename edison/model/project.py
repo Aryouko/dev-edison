@@ -18,6 +18,7 @@ from edison.config import DEFAULT_FPS, DEFAULT_HEIGHT, DEFAULT_WIDTH, PROJECT_FO
 VIDEO = "video"
 AUDIO = "audio"
 IMAGE = "image"  # kind of a media only: an image goes on a video track
+TEXT = "text"  # kind of the tracks holding texts
 EFFECT = "effect"  # kind of the tracks holding effect blocks (applied to the whole picture)
 
 
@@ -98,6 +99,35 @@ class EffectInstance:
         return EffectInstance(new_id(), self.type, dict(self.params))
 
 
+@dataclass(frozen=True)
+class TextContent:
+    """Text of a clip of a text track. Never modified: an edit replaces it.
+
+    Parameters
+    ----------
+    content : str
+        The text (several lines allowed).
+    font : str
+        Identifier of the font (see :mod:`edison.render.text`).
+    size : float
+        Height of the letters, in % of the height of the output.
+    color, outline_color : str
+        Colours, as ``#rrggbb``.
+    outline : float
+        Thickness of the outline, in % of the size (0: no outline).
+    align : str
+        ``"left"``, ``"center"`` or ``"right"`` (texts of several lines).
+    """
+
+    content: str
+    font: str = "poppins_bold"
+    size: float = 12.0
+    color: str = "#ffffff"
+    outline: float = 6.0
+    outline_color: str = "#000000"
+    align: str = "center"
+
+
 @dataclass
 class Clip:
     """A portion of a media placed on a track.
@@ -127,7 +157,10 @@ class Clip:
         Centre of the picture of a video track clip, as a fraction of the output size
         (0.5, 0.5 = centred). Relative values: the preview and the export match.
     scale : float
-        Size of the picture: 1.0 = fitted in the output (as large as possible).
+        Size of the picture: 1.0 = fitted in the output (as large as possible), or the size
+        of the text for a text clip.
+    text : TextContent or None
+        Text of a clip of a text track (such a clip has no media).
     """
 
     id: str
@@ -143,11 +176,12 @@ class Clip:
     position_x: float = 0.5
     position_y: float = 0.5
     scale: float = 1.0
+    text: TextContent | None = None
 
     @property
     def is_effect_block(self) -> bool:
         """True for a clip of an effect track."""
-        return not self.media_id
+        return not self.media_id and self.text is None
 
     @property
     def end(self) -> float:
@@ -173,7 +207,7 @@ class Track:
     id : str
         Unique identifier.
     kind : str
-        ``VIDEO``, ``AUDIO`` or ``EFFECT``.
+        ``TEXT``, ``VIDEO``, ``AUDIO`` or ``EFFECT``.
     name : str
         Name displayed in the track header.
     clips : list of Clip
@@ -214,8 +248,8 @@ class Project:
     media : list of Media
         Library of imported files.
     tracks : list of Track
-        Video tracks first (the top-most one is displayed in front), then audio tracks,
-        then effect tracks.
+        Text tracks first, then video tracks (the top-most one is displayed in front),
+        then audio tracks, then effect tracks.
     """
 
     name: str
@@ -316,6 +350,7 @@ def _build(cls, data: dict):
 
 def _clip_from_dict(data: dict) -> Clip:
     clip = _build(Clip, data)
+    clip.text = _build(TextContent, data["text"]) if data.get("text") else None
     clip.effects = [_build(EffectInstance, {**e, "params": dict(e.get("params", {}))}) for e in data.get("effects", [])]
     return clip
 

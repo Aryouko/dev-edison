@@ -16,8 +16,9 @@ from edison.media.audio import AudioStore
 from edison.media.image import load_image
 from edison.media.video_decoder import VideoDecoder
 from edison.effects import get_effect
-from edison.model.project import AUDIO, EFFECT, IMAGE, VIDEO, Clip, Media, Project
+from edison.model.project import AUDIO, EFFECT, IMAGE, TEXT, VIDEO, Clip, Media, Project
 from edison.render.audio_effects import AudioEffectCache, audio_effects
+from edison.render.text import text_picture, text_size
 from edison.utils import fit_size
 
 logger = logging.getLogger(__name__)
@@ -94,21 +95,24 @@ def preview_size(project: Project) -> tuple[int, int]:
     return fit_size(project.width, project.height, PREVIEW_MAX_WIDTH, PREVIEW_MAX_HEIGHT)
 
 
-def visible_layers(project: Project, time: float) -> list[tuple[Clip, Media]]:
-    """Return the ``(clip, media)`` of the video tracks visible at ``time``, the one in front first."""
+def visible_layers(project: Project, time: float) -> list[tuple[Clip, Media | None]]:
+    """Return the ``(clip, media)`` visible at ``time``, the one in front first.
+
+    The texts are in front of the videos; their media is None.
+    """
     layers = []
-    for track in project.tracks_of(VIDEO):  # the top-most track is in front
+    for track in project.tracks_of(TEXT) + project.tracks_of(VIDEO):  # the top-most track is in front
         clip = track.clip_at(time)
         media = project.get_media(clip.media_id) if clip else None
-        if media is not None:
+        if media is not None or (clip is not None and clip.text is not None):
             layers.append((clip, media))
     return layers
 
 
-def layer_geometry(media: Media, clip: Clip, width: int, height: int) -> tuple[int, int, int, int]:
+def layer_geometry(media: Media | None, clip: Clip, width: int, height: int) -> tuple[int, int, int, int]:
     """Place of the picture of a clip in an output of ``width x height``.
 
-    The picture is first fitted in the output (as on a TV), then scaled by ``clip.scale``
+    The picture is first fitted in the output (as on a TV; a text has its own size), then scaled by ``clip.scale``
     and centred on ``(clip.position_x, clip.position_y)``. Used by the rendering AND by the
     render area to draw the frame of the selected picture: both always agree.
 
@@ -117,7 +121,10 @@ def layer_geometry(media: Media, clip: Clip, width: int, height: int) -> tuple[i
     tuple of int
         ``(left, top, picture_width, picture_height)`` in pixels of the output.
     """
-    fitted_width, fitted_height = fit_size(media.width, media.height, width, height)
+    if clip.text is not None:
+        fitted_width, fitted_height = text_size(clip.text, width, height)
+    else:
+        fitted_width, fitted_height = fit_size(media.width, media.height, width, height)
     picture_width = max(2, round(fitted_width * clip.scale))
     picture_height = max(2, round(fitted_height * clip.scale))
     left = round(clip.position_x * width - picture_width / 2)
@@ -128,7 +135,7 @@ def layer_geometry(media: Media, clip: Clip, width: int, height: int) -> tuple[i
 def render_frame(project: Project, time: float, width: int, height: int, sources: MediaSources) -> np.ndarray:
     """Render the picture of the timeline at ``time``.
 
-    The visible clips of the video tracks are drawn from the bottom track to the top one:
+    The visible clips of the video and text tracks are drawn from the bottom track to the top one:
     each picture covers the ones below, except where it is transparent (images with an
     alpha channel). Each clip is placed and sized by :func:`layer_geometry` and gets its
     own effects; the effect blocks of the effect tracks are then applied to the whole picture.
@@ -152,7 +159,10 @@ def render_frame(project: Project, time: float, width: int, height: int, sources
     frame = np.zeros((height, width, 3), dtype=np.uint8)
     for clip, media in reversed(visible_layers(project, time)):  # from the back to the front
         left, top, picture_width, picture_height = layer_geometry(media, clip, width, height)
-        picture = sources.picture(media, clip.in_point + time - clip.start, picture_width, picture_height)
+        if clip.text is not None:
+            picture = text_picture(clip.text, picture_width, picture_height)
+        else:
+            picture = sources.picture(media, clip.in_point + time - clip.start, picture_width, picture_height)
         if picture is not None:
             _paste(frame, apply_video_effects(picture, clip, time), left, top)
     for track in project.tracks_of(EFFECT):
