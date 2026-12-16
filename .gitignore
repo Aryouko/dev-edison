@@ -6,3 +6,4 @@ venv/
 *.edison.tmp
 .idea/
 .vscode/
+*.egg-info/
