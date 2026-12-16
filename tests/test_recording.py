@@ -78,7 +78,7 @@ def microphone(monkeypatch):
     """Replace the microphone; the list receives the recordings thrown away."""
     thrown = []
     monkeypatch.setattr(recorder, "sounddevice", FakeSoundDevice)
-    monkeypatch.setattr(record_panel, "_throw_away", lambda path: (thrown.append(path), path.unlink()))
+    monkeypatch.setattr(record_panel, "_throw_away", lambda path: (thrown.append(path), path.unlink(missing_ok=True)))
     monkeypatch.setattr(record_panel, "COUNTDOWN", 1)
     return thrown
 

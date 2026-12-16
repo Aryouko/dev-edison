@@ -83,6 +83,7 @@ def stylesheet() -> str:
     QLabel#Toast {{ background: {SURFACE_ALT}; border: 1px solid {PRIMARY_LIGHT}; border-radius: 10px;
                     padding: 10px 16px; }}
     QFrame#Panel {{ background: {SURFACE}; border-radius: 12px; }}
+    QFrame#Remote {{ background: {SURFACE}; border: 1px solid {DANGER}; }}
     QFrame#TabBar {{ background: {BACKGROUND}; border-radius: 10px; }}
 
     QMenuBar {{ background: transparent; }}

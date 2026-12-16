@@ -18,7 +18,7 @@ from edison.utils import format_time
 logger = logging.getLogger(__name__)
 
 COUNTDOWN = 3
-SILENCE = 0.01  # a recording which never goes over this level is probably a mistake
+NO_SOUND = "none"  # choice of the list of microphones
 
 READY, COUNTING, RECORDING, READING, RECORDED = range(5)
 
@@ -32,7 +32,7 @@ def _throw_away(path: Path) -> None:
 class RecordPanel(ToolPanel):
     """Countdown, recording, then listening before adding the result to the project.
 
-    A subclass adds its settings to ``self.content`` and implements :meth:`start_capture` and
+    A subclass places the widgets in ``self.content``, then calls :meth:`prepare`. It implements :meth:`start_capture` and
     :meth:`stop_capture`; the latter ends by calling :meth:`on_captured`.
 
     Parameters
@@ -42,6 +42,8 @@ class RecordPanel(ToolPanel):
     player : Player
         Plays the montage during the recording, and the result.
     """
+
+    SOUND_OPTIONAL = False  # True if it is possible to record without a microphone
 
     recording_changed = Signal(bool)
     progressed = Signal(object)  # (start, duration) on the timeline, or None when nothing is being recorded
@@ -71,10 +73,33 @@ class RecordPanel(ToolPanel):
         self.status = QLabel()
         self.status.setObjectName("Muted")
         self.status.setWordWrap(True)
+        self._recorder = AudioRecorder()
+        self._quiet = False  # the microphone has not captured anything
+        self.microphones = ComboBox()
+        for device, name in input_devices():
+            self.microphones.addItem(name, device)
+        if self.SOUND_OPTIONAL:
+            self.microphones.addItem("Sans son", NO_SOUND)
+        self.microphones.currentIndexChanged.connect(self._open_microphone)
+        self.meter = QProgressBar()
+        self.meter.setObjectName("Meter")
+        self.meter.setRange(0, 100)
+        self.meter.setTextVisible(False)
+        self.headphones = QCheckBox("J'ai un casque : garder le son du montage")
+        self.headphones.setToolTip("Sans casque, le micro enregistrerait aussi le son du montage.")
+        self.play_along.toggled.connect(lambda: self.update_inputs())
+        self._poll = QTimer(self, interval=50)
+        self._poll.timeout.connect(self._on_poll)
         self._countdown = QTimer(self, interval=1000)
         self._countdown.timeout.connect(self._count)
         player.position_changed.connect(self._on_position_changed)
+
+    def prepare(self) -> None:
+        """Open the microphone and wait for the user."""
         self._set_state(READY)
+        self.status.setText(self.ready_text())
+        self._open_microphone()
+        self._poll.start()
 
     # --------------------------------------------------- written by subclasses
     def start_capture(self, path: Path) -> None:
@@ -94,7 +119,48 @@ class RecordPanel(ToolPanel):
         raise NotImplementedError
 
     def update_inputs(self) -> None:
-        """Enable the settings according to :attr:`busy` (called when the state changes)."""
+        """Enable the settings according to the state."""
+        self.microphones.setEnabled(self._state == READY)
+        self.headphones.setEnabled(self._state == READY and self.play_along.isChecked())
+
+    def on_tick(self) -> None:
+        """Called every few milliseconds, to show the progress."""
+
+    def can_record(self) -> bool:
+        """False if what is filmed is not available."""
+        return True
+
+    def plays_montage(self) -> bool:
+        """True if the montage must be played during the recording."""
+        return self.play_along.isChecked()
+
+    # ------------------------------------------------------------- microphone
+    def _open_microphone(self) -> None:
+        self._recorder.close()
+        if self.microphones.currentData() == NO_SOUND:
+            return
+        if self.microphones.count() == 0:
+            self._no_microphone("Aucun micro n'a été trouvé. Branchez-en un, puis rouvrez ce panneau.")
+            return
+        try:
+            self._recorder.open(self.microphones.currentData())
+        except RecordingError as error:
+            self._no_microphone(str(error))
+            return
+        self.record_button.setEnabled(self.can_record())
+        if self.can_record():
+            self.status.setText(self.ready_text())
+
+    def _no_microphone(self, message: str) -> None:
+        if self.SOUND_OPTIONAL:
+            self.microphones.setCurrentIndex(self.microphones.findData(NO_SOUND))
+        else:
+            self.record_button.setEnabled(False)
+        self.status.setText(message)
+
+    def _on_poll(self) -> None:
+        self.meter.setValue(round(min(1.0, self._recorder.level) ** 0.5 * 100))  # closer to what is heard
+        self.on_tick()
 
     # ------------------------------------------------------------------ state
     @property
@@ -174,7 +240,7 @@ class RecordPanel(ToolPanel):
 
     def is_silent(self) -> bool:
         """True if the montage must not be heard: the microphone would record it."""
-        return True
+        return not self.headphones.isChecked() and self.microphones.currentData() != NO_SOUND
 
     def _count(self) -> None:
         self._remaining -= 1
@@ -192,7 +258,7 @@ class RecordPanel(ToolPanel):
         self.time_label.setText(format_time(0))
         self.status.setText("Enregistrement en cours…")
         # At the end of the montage, play() would start again from the beginning
-        if self.play_along.isChecked() and self._start < self._player.duration - 1 / self._player.fps:
+        if self.plays_montage() and self._start < self._player.duration - 1 / self._player.fps:
             self._player.play()
 
     def stop_recording(self) -> None:
@@ -207,7 +273,7 @@ class RecordPanel(ToolPanel):
     def on_captured(self, path: Path, skipped: float = 0.0) -> None:
         """The file is complete. ``skipped`` seconds were recorded before the montage started
         (negative: the recording started after it)."""
-        self._skipped = skipped if self.play_along.isChecked() else 0.0
+        self._skipped = skipped if self.plays_montage() else 0.0
         if not self._closed:
             self._controller.read_recording(str(path), self._on_read)
 
@@ -223,6 +289,8 @@ class RecordPanel(ToolPanel):
         self._set_state(RECORDED)
         self.time_label.setText(format_time(result[0].duration))
         self._show_result()
+        if self._quiet:
+            self.status.setText("Le micro n'a presque rien capté : vérifiez qu'il n'est pas coupé.")
 
     def _show_result(self) -> None:
         """Show the recording in the timeline, or play it alone if it only goes to the library."""
@@ -288,6 +356,8 @@ class RecordPanel(ToolPanel):
 
     def _close(self) -> None:
         self._countdown.stop()
+        self._poll.stop()
+        self._recorder.close()
         self._player.set_held(False)
         self._player.pause()
         self._player.position_changed.disconnect(self._on_position_changed)
@@ -300,64 +370,18 @@ class VoicePanel(RecordPanel):
 
     def __init__(self, controller, player, parent=None):
         super().__init__(controller, player, "Enregistrer une voix-off", parent)
-        self._recorder = AudioRecorder()
-        self._played_at: float | None = None
-        self.microphones = ComboBox()
-        for device, name in input_devices():
-            self.microphones.addItem(name, device)
-        self.meter = QProgressBar()
-        self.meter.setObjectName("Meter")
-        self.meter.setRange(0, 100)
-        self.meter.setTextVisible(False)
-        self.headphones = QCheckBox("J'ai un casque : garder le son du montage")
-        self.headphones.setToolTip("Sans casque, le micro enregistrerait aussi le son du montage.")
-        self.play_along.toggled.connect(self._on_play_along)
         label = QLabel("Micro")
         label.setObjectName("Muted")
         for widget in (label, self.microphones, self.meter, self.time_label, self.record_button, self.status,
                        self.place, self.play_along, self.headphones):
             self.content.addWidget(widget)
         self.content.addStretch()
-        self._poll = QTimer(self, interval=50)
-        self._poll.timeout.connect(self._update_level)
-        self.microphones.currentIndexChanged.connect(self._open_microphone)
-        self._open_microphone()
-
-    def _open_microphone(self) -> None:
-        if self.microphones.count() == 0:
-            self._unavailable("Aucun micro n'a été trouvé. Branchez-en un, puis rouvrez ce panneau.")
-            return
-        try:
-            self._recorder.open(self.microphones.currentData())
-        except RecordingError as error:
-            self._unavailable(str(error))
-            return
-        self.record_button.setEnabled(True)
-        self.status.setText(self.ready_text())
-        self._poll.start()
-
-    def _unavailable(self, message: str) -> None:
-        self._poll.stop()
-        self.meter.setValue(0)
-        self.fail(message)
-        self.record_button.setEnabled(False)
-
-    def _on_play_along(self) -> None:
-        self.headphones.setEnabled(self.play_along.isChecked())
+        self.prepare()
 
     def ready_text(self) -> str:
         if self.place.isChecked():
             return f"Parlez quand vous voulez : votre voix sera placée au curseur ({format_time(self._start)})."
         return "Le son sera ajouté à vos médias, sans être placé dans la trame."
-
-    def update_inputs(self) -> None:
-        if hasattr(self, "headphones"):  # not created yet at the first call
-            ready = self._state == READY
-            self.microphones.setEnabled(ready)
-            self.headphones.setEnabled(ready and self.play_along.isChecked())
-
-    def is_silent(self) -> bool:
-        return not self.headphones.isChecked()
 
     def new_path(self) -> Path:
         return recordings_dir() / f"Voix-off {datetime.now():%Y-%m-%d %Hh%Mm%S}.wav"
@@ -372,23 +396,12 @@ class VoicePanel(RecordPanel):
         if take.error or not take.frames:
             self.fail(take.error or "Le micro n'a envoyé aucun son.")
             return
-        self._quiet = take.peak < SILENCE
+        self._quiet = take.is_quiet
         started = self._player.started_at
         self.on_captured(take.path, started - take.started_at if started is not None else 0.0)
 
-    def _on_read(self, result, error: str) -> None:
-        super()._on_read(result, error)
-        if self._state == RECORDED and self._quiet:
-            self.status.setText("Le micro n'a presque rien capté : vérifiez qu'il n'est pas coupé.")
-
-    def _update_level(self) -> None:
-        self.meter.setValue(round(min(1.0, self._recorder.level) ** 0.5 * 100))  # closer to what is heard
+    def on_tick(self) -> None:
         if self._state == RECORDING:
             self.show_elapsed(self._recorder.elapsed)
             if self._recorder.error or not self._recorder.active:  # disk full, microphone unplugged
                 self.stop_recording()
-
-    def _close(self) -> None:
-        self._poll.stop()
-        self._recorder.close()
-        super()._close()
