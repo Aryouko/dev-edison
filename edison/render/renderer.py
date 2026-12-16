@@ -5,6 +5,7 @@ the export, which guarantees that what is seen is what is exported.
 """
 
 import logging
+import math
 import os
 from collections import OrderedDict
 
@@ -115,6 +116,7 @@ def layer_geometry(media: Media | None, clip: Clip, width: int, height: int) -> 
     The picture is first fitted in the output (as on a TV; a text has its own size), then scaled by ``clip.scale``
     and centred on ``(clip.position_x, clip.position_y)``. Used by the rendering AND by the
     render area to draw the frame of the selected picture: both always agree.
+    This is the place before the rotation, which turns the picture around its centre.
 
     Returns
     -------
@@ -164,12 +166,50 @@ def render_frame(project: Project, time: float, width: int, height: int, sources
         else:
             picture = sources.picture(media, clip.in_point + time - clip.start, picture_width, picture_height)
         if picture is not None:
-            _paste(frame, apply_video_effects(picture, clip, time), left, top)
+            picture = apply_video_effects(picture, clip, time)
+            if clip.rotation:
+                picture, left, top = _rotate(picture, left, top, clip.rotation, width, height)
+            _paste(frame, picture, left, top)
     for track in project.tracks_of(EFFECT):
         block = track.clip_at(time)
         if block is not None:
             frame = apply_video_effects(frame, block, time)
     return frame
+
+
+def _rotate(picture: np.ndarray, left: int, top: int, angle: float, width: int,
+            height: int) -> tuple[np.ndarray, int, int]:
+    """Turn a picture placed at ``(left, top)`` around its centre, ``angle`` degrees clockwise.
+
+    Only the part visible in an output of ``width x height`` is computed.
+
+    Returns
+    -------
+    tuple
+        ``(picture, left, top)``; the picture has an alpha channel, transparent around its edges.
+    """
+    picture_height, picture_width = picture.shape[:2]
+    center_x, center_y = left + picture_width / 2, top + picture_height / 2
+    if angle % 90 == 0:  # exact: no pixel is blended
+        turned = np.rot90(picture, -int(angle // 90))
+        return turned, round(center_x - turned.shape[1] / 2), round(center_y - turned.shape[0] / 2)
+    cos, sin = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+    half_width = (picture_width * abs(cos) + picture_height * abs(sin)) / 2 + 1
+    half_height = (picture_width * abs(sin) + picture_height * abs(cos)) / 2 + 1
+    x0, x1 = max(0, math.floor(center_x - half_width)), min(width, math.ceil(center_x + half_width))
+    y0, y1 = max(0, math.floor(center_y - half_height)), min(height, math.ceil(center_y + half_height))
+    if x0 >= x1 or y0 >= y1:
+        return picture[:0, :0], 0, 0  # entirely outside the output
+    # Position in the result of each pixel of the picture (0.5: a coordinate is the middle of a pixel)
+    dx, dy = (1 - picture_width) / 2, (1 - picture_height) / 2
+    matrix = np.array([[cos, -sin, cos * dx - sin * dy + center_x - 0.5 - x0],
+                       [sin, cos, sin * dx + cos * dy + center_y - 0.5 - y0]])
+    size = (x1 - x0, y1 - y0)
+    alpha = picture[..., 3] if picture.shape[2] == 4 else np.full(picture.shape[:2], 255, dtype=np.uint8)
+    colors = cv2.warpAffine(np.ascontiguousarray(picture[..., :3]), matrix, size, flags=cv2.INTER_LINEAR,
+                            borderMode=cv2.BORDER_REPLICATE)
+    alpha = cv2.warpAffine(np.ascontiguousarray(alpha), matrix, size, flags=cv2.INTER_LINEAR)
+    return np.dstack([colors, alpha]), x0, y0
 
 
 def _paste(frame: np.ndarray, picture: np.ndarray, left: int, top: int) -> None:

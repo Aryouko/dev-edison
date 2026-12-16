@@ -344,6 +344,7 @@ def can_merge(left: Clip, right: Clip) -> bool:
         and abs(left.source_end - right.in_point) < JOIN_TOLERANCE
         and _effect_settings(left) == _effect_settings(right)
         and (left.position_x, left.position_y, left.scale) == (right.position_x, right.position_y, right.scale)
+        and left.rotation == right.rotation
     )
 
 
@@ -436,14 +437,40 @@ def set_volume(project: Project, clip_ids, volume: float) -> None:
         clip.volume = min(max(volume, 0.0), 2.0)
 
 
-def set_transform(project: Project, clip_id: str, position_x: float, position_y: float, scale: float) -> None:
-    """Move and resize the picture of a video or text clip (centre and size, relative to the output)."""
+def set_transform(project: Project, clip_id: str, position_x: float, position_y: float, scale: float,
+                  rotation: float | None = None) -> None:
+    """Move, resize and rotate the picture of a video or text clip.
+
+    The centre and the size are relative to the output; the angle is in degrees clockwise
+    (unchanged if not given).
+    """
     found = project.find_clip(clip_id)
     if found is None or found[0].kind not in (VIDEO, TEXT):
         raise EditError("Seuls les clips des pistes vidéo et texte peuvent être déplacés dans l'image.")
     clip = found[1]
     clip.position_x, clip.position_y = position_x, position_y
     clip.scale = min(max(scale, MIN_SCALE), MAX_SCALE)
+    if rotation is not None:
+        clip.rotation = normalized_angle(rotation)
+
+
+def normalized_angle(angle: float) -> float:
+    """Same angle between -180 (excluded) and 180 degrees."""
+    angle = angle % 360
+    return angle - 360 if angle > 180 else angle
+
+
+def rotate_clips(project: Project, clip_ids, angle: float) -> None:
+    """Turn the pictures of video and text clips by ``angle`` degrees clockwise (other clips are ignored)."""
+    for track, clip in _group(project, clip_ids):
+        if track.kind in (VIDEO, TEXT):
+            clip.rotation = normalized_angle(clip.rotation + angle)
+
+
+def reset_rotation(project: Project, clip_ids) -> None:
+    """Put the pictures of clips back upright."""
+    for _, clip in _group(project, clip_ids):
+        clip.rotation = 0.0
 
 
 def set_fades(project: Project, clip_id: str, fade_in: float, fade_out: float) -> None:
