@@ -32,6 +32,7 @@ except OSError:  # PortAudio missing: playback stays silent
 logger = logging.getLogger(__name__)
 
 SKIP_SECONDS = 5.0
+RELEASE_TIMEOUT = 2.0  # seconds
 
 
 class _RenderWorker(QThread):
@@ -45,6 +46,7 @@ class _RenderWorker(QThread):
         self._project = None
         self._requested: float | None = None
         self._running = True
+        self._releasing = False
 
     def set_project(self, project) -> None:
         """Use a new copy of the project for the next pictures."""
@@ -56,6 +58,13 @@ class _RenderWorker(QThread):
         with self._condition:
             self._requested = position
             self._condition.notify()
+
+    def release_files(self) -> None:
+        """Close the files being read, and wait until it is done (they open again when needed)."""
+        with self._condition:
+            self._releasing = True
+            self._condition.notify_all()
+            self._condition.wait_for(lambda: not self._releasing or not self.isRunning(), timeout=RELEASE_TIMEOUT)
 
     def stop(self) -> None:
         """Stop the thread and wait for it."""
@@ -69,8 +78,13 @@ class _RenderWorker(QThread):
         try:
             while True:
                 with self._condition:
-                    while self._running and self._requested is None:
+                    while self._running and self._requested is None and not self._releasing:
                         self._condition.wait()
+                    if self._releasing:
+                        sources.close()
+                        self._releasing = False
+                        self._condition.notify_all()
+                        continue
                     if not self._running:
                         return
                     position, project = self._requested, self._project
@@ -265,6 +279,10 @@ class Player(QObject):
     def refresh(self) -> None:
         """Render the current picture again."""
         self._worker.request(self._position)
+
+    def release_files(self) -> None:
+        """Close the files of the preview: Windows refuses to delete a file which is open."""
+        self._worker.release_files()
 
     def shutdown(self) -> None:
         """Stop playback and the render thread (when the application closes)."""

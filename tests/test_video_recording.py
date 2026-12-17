@@ -1,6 +1,8 @@
 """Recording of the webcam and of the screen, with simulated pictures (no real device is opened)."""
 
 import math
+import os
+import sys
 import wave
 from pathlib import Path
 from types import SimpleNamespace
@@ -143,6 +145,26 @@ def test_webcam_is_recorded_and_placed(qtbot, studio, camera):  # noqa: F811
     with av.open(media.path) as file:
         pixel = next(file.decode(video=0)).to_ndarray(format="rgb24")[90, 160]
     assert pixel[0] > 220 and pixel[1] < 30 and pixel[2] < 30  # red and blue are not exchanged
+
+
+def _is_open(path) -> bool:
+    """True if this process has the file open."""
+    return any(os.path.realpath(link) == os.path.realpath(path) for link in Path("/proc/self/fd").iterdir())
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc")
+def test_refused_video_is_closed(qtbot, studio, camera, monkeypatch):  # noqa: F811
+    thrown = []
+    studio.editor.record_video()
+    panel = _record(qtbot, studio, 0.5)
+    _stop(qtbot, panel)
+    path = panel._path
+    qtbot.waitUntil(lambda: _is_open(path))  # shown in the render area
+
+    # Windows refuses to delete an open file: it must be closed before being thrown away
+    monkeypatch.setattr(record_panel, "_throw_away", lambda path: thrown.append(_is_open(path)))
+    panel.reject()
+    assert thrown == [False]
 
 
 def test_screen_is_recorded_while_edison_is_minimized(qtbot, studio, camera):  # noqa: F811

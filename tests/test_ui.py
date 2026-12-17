@@ -1,6 +1,8 @@
 """Interface tests with pytest-qt."""
 
 import locale
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -615,6 +617,8 @@ def test_work_is_recovered_after_a_crash(qtbot, window, monkeypatch):
     def crash_then_answer(answer):
         controller.close_project()
         backup.write_bytes(content)  # what a crash leaves
+        modified = path.stat().st_mtime_ns
+        os.utime(backup, ns=(modified, modified))  # same time: the clock of the files is not precise on Windows
         monkeypatch.setattr(messages, "ask_recovery", lambda *_args: answer)
         window.open_project(str(path))
 
@@ -628,3 +632,14 @@ def test_work_is_recovered_after_a_crash(qtbot, window, monkeypatch):
     assert controller.project.duration == 0 and not controller.is_dirty and find_backup(path) is None
     backup.write_text("{", encoding="utf-8")  # unreadable: ignored
     assert find_backup(path) is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows shortcuts")
+def test_windows_shortcut(tmp_path):
+    from edison.config import WINDOWS_APP_ID
+    from edison.shortcut import create_shortcut
+
+    create_shortcut(tmp_path / "Edison.lnk")
+    content = (tmp_path / "Edison.lnk").read_bytes()
+    for text in ("-m edison", "pythonw.exe", "logo.ico", WINDOWS_APP_ID):
+        assert text.encode("utf-16-le") in content
