@@ -237,6 +237,10 @@ class TimelineWidget(QWidget):
         for left, right in zip(track.clips, track.clips[1:]):
             if abs(left.end - right.start) < editing.JOIN_TOLERANCE and abs(x - self._x_for(right.start)) <= JUNCTION_GRAB:
                 return _Hit("junction", track, left, right=right)
+            if track.transition_into(right) is not None:  # the icon drawn on the transition selects it too
+                icon = self._transition_icon(self._clip_rect(index, right.start, right.transition_duration))
+                if icon is not None and icon.contains(position):
+                    return _Hit("junction", track, left, right=right)
         for clip in track.clips:
             left_x, right_x = self._x_for(clip.start), self._x_for(clip.end)
             if left_x <= x <= right_x:
@@ -406,8 +410,11 @@ class TimelineWidget(QWidget):
             "toggle": Qt.CursorShape.PointingHandCursor,
         }
         self.setCursor(cursors.get(hit.area, Qt.CursorShape.ArrowCursor))
+        junction = "Jonction : double-cliquez pour ajouter une transition, ou cliquez puis « Fusionner »"
+        if hit.right is not None and hit.right.transition:
+            junction = "Transition : double-cliquez pour la modifier, ou cliquez puis Suppr pour la retirer"
         tooltips = {
-            "junction": "Jonction : double-cliquez pour ajouter une transition, ou cliquez puis « Fusionner »",
+            "junction": junction,
             "edge": "Tirez pour rogner le clip",
             "toggle": _toggle_label(hit.track) if hit.track else "",
         }
@@ -751,6 +758,12 @@ class TimelineWidget(QWidget):
             painter.drawPolygon(QPolygonF([body.bottomRight(), body.topRight(),
                                            QPointF(body.right() - width, body.top())]))
 
+    @staticmethod
+    def _transition_icon(band: QRectF) -> QRectF | None:
+        """Circle of the icon of a transition, or None without enough room."""
+        center = band.center()
+        return QRectF(center.x() - 10, center.y() - 10, 20, 20) if band.width() >= 24 else None
+
     def _paint_transition(self, painter: QPainter, rect: QRectF) -> None:
         """Band over the transition, with an icon if there is room."""
         band = rect.adjusted(0, 1, 0, -1)
@@ -759,8 +772,8 @@ class TimelineWidget(QWidget):
         painter.setPen(QPen(QColor(theme.ACCENT), 1.5))
         painter.drawLine(band.topLeft(), band.bottomRight())
         painter.drawLine(band.bottomLeft(), band.topRight())
-        if band.width() >= 24:
-            circle = QRectF(band.center().x() - 10, band.center().y() - 10, 20, 20)
+        circle = self._transition_icon(band)
+        if circle is not None:
             painter.fillPath(rounded(circle, 10), QColor(theme.INK))
             draw_pixmap(painter, circle.adjusted(4, 4, -4, -4), icons.pixmap("transition", theme.ACCENT, 12))
         painter.restore()
@@ -1017,10 +1030,11 @@ class TimelinePanel(QWidget):
         self.redo_action.setEnabled(stack.canRedo())
         self.undo_action.setToolTip(f"Annuler : {stack.undoText()} (Ctrl+Z)" if stack.canUndo() else "Rien à annuler")
         self.redo_action.setToolTip(f"Rétablir : {stack.redoText()} (Ctrl+Y)" if stack.canRedo() else "Rien à rétablir")
-        self.delete_action.setEnabled(bool(self._controller.selected_clips))
+        junction = self._controller.junction_clip()
+        self.delete_action.setEnabled(bool(self._controller.selected_clips or junction and junction.transition))
         self.cut_action.setEnabled(self._controller.can_cut(self._player.position))
         self.merge_action.setEnabled(self._controller.can_merge())
-        self.transition_action.setEnabled(self._controller.junction_clip() is not None)
+        self.transition_action.setEnabled(junction is not None)
         self.text_action.setEnabled(self._controller.project is not None)
         self.effect_action.setEnabled(self._controller.project is not None)
         if self._locked:
@@ -1176,6 +1190,9 @@ class TimelinePanel(QWidget):
                            lambda: self._add_effect_to_clips([clip], AUDIO, FADE))
             self._add_speed_action(menu, clip, selection)
         menu.addSeparator()
+        if clip.transition:
+            menu.addAction(icons.icon("transition", size=16), "Retirer la transition",
+                           lambda: self._controller.set_transition(clip_id, ""))
         menu.addAction(icons.icon("trash", size=16), "Supprimer", self._controller.delete_selection)
         menu.exec(position)
 

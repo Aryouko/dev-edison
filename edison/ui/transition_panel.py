@@ -1,10 +1,11 @@
 """Transition between two touching clips."""
 
-from PySide6.QtWidgets import QFormLayout, QLabel
+from PySide6.QtWidgets import QFormLayout, QLabel, QPushButton
 
 from edison.effects import Param
 from edison.model import editing
 from edison.model.project import BLACK, CROSSFADE, Clip
+from edison.ui import icons
 from edison.ui.effects_panel import ParamEditor
 from edison.ui.tool_panel import ToolPanel
 
@@ -22,7 +23,7 @@ class TransitionPanel(ToolPanel):
     clip : Clip
         Clip on the right of the junction.
     commit : callable
-        ``commit(kind, duration)`` applies it for real (undoable).
+        ``commit(kind, duration)`` applies it for real (undoable); an empty kind removes it.
     """
 
     def __init__(self, player, project, clip: Clip, commit, parent=None):
@@ -46,6 +47,10 @@ class TransitionPanel(ToolPanel):
         hint.setWordWrap(True)
         self.content.addLayout(form)
         self.content.addWidget(hint)
+        self.remove_button = QPushButton(icons.icon("trash", size=16), "Retirer la transition")
+        self.remove_button.clicked.connect(self._remove)
+        self.remove_button.setVisible(bool(clip.transition))
+        self.content.addWidget(self.remove_button)
         self.content.addStretch()
         self.update_preview()
         player.seek(clip.start + self.duration.value() / 2)  # in the middle: the mix is visible
@@ -55,6 +60,10 @@ class TransitionPanel(ToolPanel):
         editing.set_transition(project, self._clip.id, self.kind.value(), duration)
         self._player.set_range(max(0.0, self._clip.start - CONTEXT), self._clip.start + duration + CONTEXT)
         return True
+
+    def _remove(self) -> None:
+        self.reject()
+        self._commit("", 0.0)
 
     def commit(self) -> None:
         self._commit(self.kind.value(), self.duration.value())
