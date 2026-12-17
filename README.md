@@ -228,7 +228,7 @@ et l'export (pleine taille) donnent le même résultat.
 ## Tests
 
 ```bash
-python -m pytest
+venv/bin/python -m pytest        # Windows : venv\Scripts\python -m pytest
 ```
 
 Les tests n'utilisent ni micro, ni webcam, ni écran réels. Leurs médias (`tests/assets/`) sont courts et légers.
