@@ -169,6 +169,7 @@ Décochez « Placer l'enregistrement dans la trame » pour garder la voix seulem
 | [Cahier des charges](docs/cahier-des-charges.pdf) | Besoins, périmètre, maquettes et planning |
 | [Guide d'installation](docs/guide-installation.pdf) | Installer, lancer, mettre à jour, résoudre un problème |
 | [Guide d'utilisation](docs/guide-utilisation.pdf) | Utiliser Edison, avec des captures |
+| [Guide du développeur](docs/guide-developpeur.pdf) | Choix techniques, architecture, fonctionnement, faire évoluer Edison |
 | [Rendus de la semaine](docs/rendus) | Suivi du projet, semaine par semaine |
 
 ## Architecture
