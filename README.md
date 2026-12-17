@@ -38,30 +38,35 @@ Importez, coupez, superposez, ajoutez des effets, enregistrez votre voix et expo
 
 Il faut **Python 3.12 ou plus récent**. FFmpeg est fourni par les paquets Python : rien d'autre à installer pour lui.
 
+| | Linux | Windows |
+|---|---|---|
+| **1. Installer** (une seule fois) | `bash installer.sh` | Double-clic sur `installer.bat` |
+| **2. Lancer** | `bash lancer.sh` | Double-clic sur `lancer.bat` |
+
+Le script d'installation vérifie la version de Python, crée l'environnement virtuel `venv` et y installe les
+bibliothèques. Les scripts Windows n'ont pas encore été testés.
+
+<details>
+<summary><b>Installer à la main</b></summary>
+
 **Linux**
 
 ```bash
 sudo apt install libportaudio2 python3-venv   # Debian / Ubuntu : son et environnement virtuel
 python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
+venv/bin/python -m pip install -r requirements.txt
+venv/bin/python -m edison
 ```
 
 **Windows**
 
 ```powershell
 py -m venv venv
-venv\Scripts\activate
-pip install -r requirements.txt
+venv\Scripts\python -m pip install -r requirements.txt
+venv\Scripts\python -m edison
 ```
 
-### Lancer Edison
-
-Depuis le dossier du dépôt, avec l'environnement activé :
-
-```bash
-python -m edison
-```
+</details>
 
 > [!NOTE]
 > Les projets (`.edison`) sont enregistrés dans `Documents/Edison`, les prises de son et de vue dans son
@@ -157,6 +162,15 @@ Décochez « Placer l'enregistrement dans la trame » pour garder la voix seulem
 
 </details>
 
+## Documents
+
+| Document | Contenu |
+|---|---|
+| [Cahier des charges](docs/cahier-des-charges.pdf) | Besoins, périmètre, maquettes et planning |
+| [Guide d'installation](docs/guide-installation.pdf) | Installer, lancer, mettre à jour, résoudre un problème |
+| [Guide d'utilisation](docs/guide-utilisation.pdf) | Utiliser Edison, avec des captures |
+| [Rendus de la semaine](docs/rendus) | Suivi du projet, semaine par semaine |
+
 ## Architecture
 
 ```
@@ -214,7 +228,7 @@ et l'export (pleine taille) donnent le même résultat.
 ## Tests
 
 ```bash
-python -m pytest
+venv/bin/python -m pytest        # Windows : venv\Scripts\python -m pytest
 ```
 
 Les tests n'utilisent ni micro, ni webcam, ni écran réels. Leurs médias (`tests/assets/`) sont courts et légers.
