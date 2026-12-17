@@ -41,10 +41,10 @@ Il faut **Python 3.12 ou plus récent**. FFmpeg est fourni par les paquets Pytho
 | | Linux | Windows |
 |---|---|---|
 | **1. Installer** (une seule fois) | `bash installer.sh` | Double-clic sur `installer.bat` |
-| **2. Lancer** | Menu des applications, ou `bash lancer.sh` | Double-clic sur `lancer.bat` |
+| **2. Lancer** | Menu des applications, ou `bash lancer.sh` | Raccourci « Edison » du bureau, ou `lancer.bat` |
 
 Le script d'installation vérifie la version de Python, crée l'environnement virtuel `venv` et y installe les
-bibliothèques. Les scripts Windows n'ont pas encore été testés.
+bibliothèques.
 
 <details>
 <summary><b>Installer à la main</b></summary>

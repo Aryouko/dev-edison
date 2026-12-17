@@ -226,9 +226,9 @@ class RecordPanel(ToolPanel):
             self._set_state(READY)
             self.status.setText(self.ready_text())
         elif self._state in (READY, RECORDED):
-            self._forget_take(_throw_away)
             self._player.pause()
             self._player.set_preview(None)
+            self._forget_take()
             self._player.set_range(None)
             self._player.seek(self._start)
             self._player.set_held(True, silent=self.is_silent())
@@ -326,12 +326,15 @@ class RecordPanel(ToolPanel):
         place = self._placement() if self.place.isChecked() else None
         self._controller.add_recording(*self._result, place)
 
-    def _forget_take(self, remove) -> None:
+    def _forget_take(self, keep_file: bool = False) -> None:
+        """Forget the recording, which must not be shown any more."""
         if self._result is not None:
             self._controller.discard_recording(self._result[0])
             self._result = None
         if self._path is not None:
-            remove(self._path)
+            if not keep_file:
+                self._player.release_files()
+                _throw_away(self._path)
             self._path = None
 
     # ---------------------------------------------------------------- closing
@@ -341,7 +344,7 @@ class RecordPanel(ToolPanel):
             self.toggle_recording()
         else:
             super().reject()
-            self._forget_take(_throw_away)
+            self._forget_take()
 
     def interrupt(self) -> None:
         """The project is being closed: the file of the recording is kept."""
@@ -352,7 +355,7 @@ class RecordPanel(ToolPanel):
             self._closed = False
             self._set_state(READING)
         super().reject()
-        self._forget_take(lambda _path: None)
+        self._forget_take(keep_file=True)
 
     def _close(self) -> None:
         self._countdown.stop()

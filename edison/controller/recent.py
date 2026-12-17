@@ -63,7 +63,7 @@ def backup_path(path: str | Path) -> Path:
 
 
 def find_backup(path: str | Path) -> Path | None:
-    """Return the backup of a project if it is more recent than its file.
+    """Return the backup of a project unless its file is more recent.
 
     The backup is removed when the project is saved or closed: there is one only if
     Edison stopped unexpectedly.
@@ -71,7 +71,7 @@ def find_backup(path: str | Path) -> Path | None:
     backup = backup_path(path)
     try:
         read_project_file(backup)
-        if not Path(path).exists() or backup.stat().st_mtime > Path(path).stat().st_mtime:
+        if not Path(path).exists() or backup.stat().st_mtime >= Path(path).stat().st_mtime:
             return backup
     except (ProjectFileError, OSError):
         pass

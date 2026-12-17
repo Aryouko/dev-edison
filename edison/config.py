@@ -1,6 +1,7 @@
 """Application-wide constants and paths (no Qt dependency)."""
 
 import os
+import sys
 from pathlib import Path
 
 APP_NAME = "Edison"
@@ -28,6 +29,8 @@ PREVIEW_MAX_WIDTH = 960
 PREVIEW_MAX_HEIGHT = 720
 
 ASSETS_DIR = Path(__file__).parent / "assets"
+ICON_PATH = ASSETS_DIR / ("logo.ico" if sys.platform == "win32" else "logo.png")
+WINDOWS_APP_ID = "iut-vannes.edison"  # links the window and the shortcut in the task bar
 
 
 def projects_dir() -> Path:
