@@ -30,5 +30,24 @@ echo "Installation des bibliothèques (quelques minutes)..."
 venv/bin/python -m pip install --disable-pip-version-check -r requirements.txt \
     || stop "les bibliothèques n'ont pas pu être installées. Vérifiez votre connexion Internet."
 
+# Entry in the applications menu: it also gives its logo to Edison in the dock
+add_to_menu() {
+    local apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications" command
+    command=$(printf '%s' "$PWD/lancer.sh" | sed 's/["`$\\]/\\\\&/g; s/%/%%/g')  # special characters of the format
+    chmod +x lancer.sh && mkdir -p "$apps" || return 1
+    cat > "$apps/edison.desktop" << EOF
+[Desktop Entry]
+Type=Application
+Name=Edison
+Comment=Logiciel de montage vidéo
+TryExec=$PWD/lancer.sh
+Exec="$command"
+Icon=$PWD/edison/assets/logo.png
+Categories=AudioVideo;Video;AudioVideoEditing;
+StartupWMClass=Edison
+EOF
+}
+add_to_menu || echo "Edison n'a pas pu être ajouté au menu des applications, mais il fonctionne." >&2
+
 echo
-echo "Edison est installé. Pour le lancer : bash lancer.sh"
+echo "Edison est installé. Pour le lancer : menu des applications, ou bash lancer.sh"
