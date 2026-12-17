@@ -30,6 +30,9 @@ venv\Scripts\python.exe -m pip install --disable-pip-version-check -r requiremen
     exit /b 1
 )
 
+rem Desktop and Start menu shortcuts: they also give its logo to Edison in the task bar
+venv\Scripts\python.exe -m edison.shortcut || echo Les raccourcis n'ont pas pu être créés, mais Edison fonctionne avec lancer.bat
+
 echo.
-echo Edison est installé. Pour le lancer : double-cliquez sur lancer.bat
+echo Edison est installé. Pour le lancer : raccourci Edison du bureau, ou lancer.bat
 pause

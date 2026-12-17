@@ -7,7 +7,7 @@ from PySide6.QtGui import QAction, QIcon, QKeySequence
 from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMenu, QMenuBar,
                                QStackedWidget, QToolButton, QWidget)
 
-from edison.config import APP_NAME, ASSETS_DIR, PROJECT_EXTENSION, projects_dir
+from edison.config import APP_NAME, ASSETS_DIR, ICON_PATH, PROJECT_EXTENSION, projects_dir
 from edison.controller.player import Player
 from edison.controller.project_controller import ProjectController
 from edison.controller.recent import delete_project, find_backup, recent_projects, remove_backup
@@ -93,7 +93,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.controller = ProjectController(self)
         self.player = Player(self.controller, self)
-        self.setWindowIcon(QIcon(str(ASSETS_DIR / "logo.png")))
+        self.setWindowIcon(QIcon(str(ICON_PATH)))
         self.resize(1440, 880)
         self.setMinimumSize(1100, 700)
 
