@@ -27,6 +27,7 @@ def create_application(argv: list[str]) -> QApplication:
         app.installTranslator(translator)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(APP_NAME)
+    app.setDesktopFileName("edison")  # Linux: icon and name of edison.desktop, written by installer.sh
     app.setStyle("Fusion")
     app.setFont(QFont("Segoe UI", 10))
     app.setWindowIcon(QIcon(str(ASSETS_DIR / "logo.png")))
