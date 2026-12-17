@@ -113,7 +113,7 @@ Formats acceptés : MP4, MKV, MOV, AVI, WebM ; MP3, WAV, OGG, FLAC, M4A ; PNG, J
 | Rogner | Tirer le bord gauche ou droit du clip |
 | Fusionner | Cliquer sur la jonction entre deux morceaux coupés, puis « Fusionner » |
 | Ajouter une transition | Double-cliquer sur la jonction entre deux clips collés |
-| Retirer une transition | Clic droit sur la jonction |
+| Retirer une transition | Cliquer sur son icône puis `Suppr`, ou clic droit > « Retirer la transition » |
 | Ralentir / accélérer | Clic droit sur le clip > « Vitesse… » (la voix garde sa hauteur) |
 | Volume, fondus, séparer l'audio, dupliquer | Clic droit sur le clip |
 | Masquer une piste ou couper son son | Œil ou haut-parleur à droite du nom de la piste |

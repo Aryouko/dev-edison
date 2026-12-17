@@ -521,10 +521,12 @@ class ProjectController(QObject):
         )
 
     def delete_selection(self) -> None:
-        """Delete the selected clips."""
+        """Delete the selected clips, or the transition of the selected junction."""
         if self.selected_clips:
             self._edit("Supprimer", editing.delete_clips, set(self.selected_clips))
             self.clear_selection()
+        elif (clip := self.junction_clip()) is not None and clip.transition:
+            self.set_transition(clip.id, "")
 
     def can_merge(self) -> bool:
         """Return True if the selected junction can be merged."""

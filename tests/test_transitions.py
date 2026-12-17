@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+from PySide6.QtCore import Qt
 
 from edison.config import SAMPLE_RATE
 from edison.media.probe import probe_media
@@ -160,6 +161,44 @@ def test_transition_panel(qtbot, window):  # noqa: F811
     assert controller.project.find_clip(right.id)[1].transition == BLACK
     controller.set_transition(right.id, "")
     assert not any(clip.transition for _, clip in controller.project.iter_clips())
+
+
+def test_remove_a_transition(qtbot, window):  # noqa: F811
+    controller, side = window.controller, window.editor.side_panel
+    panel, timeline = window.editor.timeline_panel, window.editor.timeline_panel.timeline
+    controller.create_project("Retirer")
+    window._show_page(window.editor)
+    media = _import(qtbot, controller, "sample.mp4")
+    controller.add_media_clip(media.id, 0.0)
+    controller.add_media_clip(media.id, 2.0)
+    track = controller.project.tracks_of(VIDEO)[0]
+    left, right = track.clips
+
+    def transitions():
+        return [clip.transition for _, clip in controller.project.iter_clips() if clip.transition]
+
+    # a click on the icon selects the transition, then "Suppr" removes it (picture and sound), undoable
+    controller.set_transition(right.id, CROSSFADE, 1.0)
+    index = controller.project.tracks.index(track)
+    icon = timeline._transition_icon(timeline._clip_rect(index, right.start, 1.0)).center().toPoint()
+    controller.clear_selection()
+    assert not panel.delete_action.isEnabled()
+    qtbot.mouseClick(timeline, Qt.MouseButton.LeftButton, pos=icon)
+    assert controller.selected_junction == (track.id, left.id, right.id) and panel.delete_action.isEnabled()
+    panel.delete_action.trigger()
+    assert not transitions() and len(controller.project.tracks_of(VIDEO)[0].clips) == 2
+    assert not panel.delete_action.isEnabled()
+    controller.undo_stack.undo()
+    assert transitions() == [CROSSFADE, CROSSFADE]
+
+    # button of the panel, only there when the transition exists
+    panel.edit_transition()
+    assert not side.tool.remove_button.isHidden()
+    side.tool.remove_button.click()
+    assert not transitions() and side.tool is None
+    panel.edit_transition()
+    assert side.tool.remove_button.isHidden()
+    side.tool.reject()
 
 
 def test_texts_can_fade(project):
